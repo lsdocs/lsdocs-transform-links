@@ -142,7 +142,7 @@ impl Transformer for Links {
                 .unwrap_or(default)
         };
         let site = Site {
-            files: ctx.site().files.iter().map(String::as_str).collect(),
+            files: ctx.project().files.iter().map(String::as_str).collect(),
             pages: params.collected.as_object(),
         };
         let mut document = params.document;
@@ -393,7 +393,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
     use super::*;
     use lsdocs_plugin_sdk::doctree::{Document, Heading, Image, Span};
-    use lsdocs_plugin_sdk::protocol::{InitializeParams, SiteInfo};
+    use lsdocs_plugin_sdk::protocol::{InitializeParams, ProjectInfo};
     use lsdocs_plugin_sdk::testing;
 
     fn heading(level: u8, id: &str, title: &str) -> Node {
@@ -452,11 +452,11 @@ mod tests {
         let plugin = plugin();
         let init = lsdocs_plugin_sdk::Setup::with_settings(
             InitializeParams {
-                site: SiteInfo {
+                project: ProjectInfo {
                     files: ["guide/setup.md", "img/logo.svg", "index.md"]
                         .map(String::from)
                         .to_vec(),
-                    ..SiteInfo::default()
+                    ..ProjectInfo::default()
                 },
                 ..InitializeParams::default()
             },
@@ -543,9 +543,9 @@ mod tests {
         })];
         let init = lsdocs_plugin_sdk::Setup::with_settings(
             InitializeParams {
-                site: SiteInfo {
+                project: ProjectInfo {
                     files: vec!["a.rst".into(), "b.rst".into()],
-                    ..SiteInfo::default()
+                    ..ProjectInfo::default()
                 },
                 ..InitializeParams::default()
             },
@@ -626,9 +626,9 @@ mod tests {
         ];
         let init = lsdocs_plugin_sdk::Setup::with_settings(
             InitializeParams {
-                site: SiteInfo {
+                project: ProjectInfo {
                     files: vec!["a.rst".into(), "b.rst".into()],
-                    ..SiteInfo::default()
+                    ..ProjectInfo::default()
                 },
                 ..InitializeParams::default()
             },
