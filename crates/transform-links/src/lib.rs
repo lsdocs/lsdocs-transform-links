@@ -7,6 +7,11 @@
 //! - **Resolves labels.** A link whose `target` is a `label` gets the
 //!   document defining that anchor (`broken-label` if none does,
 //!   `ambiguous-label` if several do; the first in source order wins).
+//! - **Resolves `std:ref` references.** A `PendingReference` with domain
+//!   `std` and role `ref` whose target an anchor (an `ObjectTarget`
+//!   included) of the site names becomes a label link, as above. One no
+//!   anchor names is left alone, for a later resolver such as `ext-ref`;
+//!   the host reports what is left.
 //! - **Checks links and images.** A link to a file that does not exist under
 //!   the source directory is reported as a `broken-link` warning; an anchor
 //!   the target document does not define is a `broken-anchor` warning.
@@ -34,7 +39,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use lsdocs_plugin_sdk::doctree::{
-    Custom, Link, LinkTarget, List, ListItem, Node, Paragraph, Strong, plain_text, text,
+    Custom, Link, LinkTarget, List, ListItem, Node, Paragraph, PendingReference, Strong,
+    plain_text, text,
 };
 use lsdocs_plugin_sdk::links::{UrlTarget as Target, resolve_url as resolve};
 use lsdocs_plugin_sdk::protocol::{
@@ -91,8 +97,14 @@ impl Transformer for Links {
                 Node::Heading(h) => h.id.as_ref().map(|id| (id, plain_text(&h.children))),
                 Node::Figure(f) => f.id.as_ref().map(|id| (id, String::new())),
                 Node::Anchor(a) => Some((&a.id, String::new())),
+                Node::ObjectTarget(o) => Some((&o.id, o.display.clone().unwrap_or_default())),
                 _ => None,
             };
+            if let Node::PendingReference(r) = node
+                && is_std_ref(r)
+            {
+                labels.insert(r.target.clone());
+            }
             if let Some((id, title)) = anchor {
                 anchors.entry(id.clone()).or_insert(json!(title));
             }
@@ -168,6 +180,11 @@ impl Transformer for Links {
     }
 }
 
+/// Whether `r` is a `std:ref`, which this plugin resolves.
+fn is_std_ref(r: &PendingReference) -> bool {
+    r.domain == "std" && r.role == "ref"
+}
+
 /// What the apply pass knows about the whole site.
 struct Site<'a> {
     /// Every source file.
@@ -212,6 +229,27 @@ impl Site<'_> {
                 ..Diagnostic::default()
             });
         };
+        // A `std:ref` some document defines becomes a label link; one no
+        // document defines is left for a later resolver (or the host).
+        if let Node::PendingReference(r) = node
+            && is_std_ref(r)
+        {
+            if self.label(&r.target).is_empty() {
+                return;
+            }
+            let r = std::mem::take(r);
+            *node = Node::Link(Link {
+                span: r.span,
+                url: format!("#{}", r.target),
+                title: None,
+                // An untitled reference shows the anchor's title.
+                children: if r.explicit { r.children } else { Vec::new() },
+                target: Some(LinkTarget {
+                    label: Some(r.target),
+                    ..LinkTarget::default()
+                }),
+            });
+        }
         // A label names an anchor anywhere in the site.
         if let Node::Link(link) = node
             && let Some(target) = &mut link.target
@@ -659,6 +697,95 @@ mod tests {
             .map(|d| format!("{}@{}", d.code.as_deref().unwrap(), d.span.unwrap().start))
             .collect();
         assert_eq!(codes, ["broken-label@3", "ambiguous-label@4"]);
+    }
+
+    #[tokio::test]
+    async fn pending_std_refs() {
+        use lsdocs_plugin_sdk::doctree::{LinkTarget, ObjectTarget, PendingReference};
+        let pending = |domain: &str, target: &str, at: u32| {
+            Node::Paragraph(Paragraph {
+                children: vec![Node::PendingReference(PendingReference {
+                    span: Some(Span::new(at, at + 1)),
+                    domain: domain.into(),
+                    role: "ref".into(),
+                    target: target.into(),
+                    ..PendingReference::default()
+                })],
+                ..Paragraph::default()
+            })
+        };
+        let mut a = Document::new("a.rst");
+        a.children = vec![
+            pending("std", "setup", 1),
+            pending("std", "nowhere", 2),
+            pending("py", "setup", 3),
+            Node::Paragraph(Paragraph {
+                children: vec![Node::Link(Link {
+                    url: "b.rst#os-path-join".into(),
+                    span: Some(Span::new(4, 5)),
+                    children: vec![text("join")],
+                    ..Link::default()
+                })],
+                ..Paragraph::default()
+            }),
+        ];
+        let mut b = Document::new("b.rst");
+        b.children = vec![
+            Node::ObjectTarget(ObjectTarget {
+                id: "setup".into(),
+                domain: "std".into(),
+                kind: "label".into(),
+                name: "setup".into(),
+                display: Some("Setting up".into()),
+                ..ObjectTarget::default()
+            }),
+            Node::ObjectTarget(ObjectTarget {
+                id: "os-path-join".into(),
+                domain: "py".into(),
+                kind: "function".into(),
+                name: "os.path.join".into(),
+                ..ObjectTarget::default()
+            }),
+        ];
+        let init = lsdocs_plugin_sdk::Setup::with_settings(
+            InitializeParams {
+                project: ProjectInfo {
+                    files: vec!["a.rst".into(), "b.rst".into()],
+                    ..ProjectInfo::default()
+                },
+                ..InitializeParams::default()
+            },
+            serde_json::Value::Null,
+        );
+        let mut out = testing::run_transform(&plugin(), &init, vec![a, b])
+            .await
+            .unwrap();
+        let (a, diagnostics) = out.remove(0);
+        // The std:ref resolves to the object target, with its display name.
+        let Node::Paragraph(p) = &a.children[0] else {
+            panic!()
+        };
+        let Node::Link(link) = &p.children[0] else {
+            panic!("{p:?}")
+        };
+        assert_eq!(
+            link.target,
+            Some(LinkTarget {
+                document: Some("b.rst".into()),
+                anchor: Some("setup".into()),
+                label: None,
+            })
+        );
+        assert_eq!(plain_text(&link.children), "Setting up");
+        // A miss, and another domain's reference, are left for others.
+        for i in [1, 2] {
+            let Node::Paragraph(p) = &a.children[i] else {
+                panic!()
+            };
+            assert!(matches!(p.children[0], Node::PendingReference(_)), "{p:?}");
+        }
+        // Object targets are anchors: no broken-anchor, and no warning at all.
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
     }
 
     #[tokio::test]
