@@ -8,9 +8,11 @@
 //!   document defining that anchor (`broken-label` if none does,
 //!   `ambiguous-label` if several do; the first in source order wins).
 //! - **Resolves `std:ref` references.** A `PendingReference` with domain
-//!   `std` and role `ref` whose target an anchor (an `ObjectTarget`
-//!   included) of the site names becomes a label link, as above. One no
-//!   anchor names is left alone, for a later resolver such as `ext-ref`;
+//!   `std` and role `ref` whose target is an anchor's id (an
+//!   `ObjectTarget`'s included), or a `std:label` `ObjectTarget`'s name
+//!   (compared lower-cased, spaces collapsed), becomes a label link, as
+//!   above. One nothing names is left alone, for a later resolver such as
+//!   `ext-ref`;
 //!   the host reports what is left.
 //! - **Checks links and images.** A link to a file that does not exist under
 //!   the source directory is reported as a `broken-link` warning; an anchor
@@ -84,7 +86,15 @@ impl Transformer for Links {
         let mut links = BTreeSet::new();
         // Labels linked to, resolved to documents in the apply pass.
         let mut labels = BTreeSet::new();
+        // Labels by name (`std:ref` targets are names, as written), to ids.
+        let mut names = serde_json::Map::new();
         for node in doc.descendants() {
+            if let Node::ObjectTarget(o) = node
+                && o.domain == "std"
+                && o.kind == "label"
+            {
+                names.entry(label_name(&o.name)).or_insert(json!(o.id));
+            }
             // Anchors, with the title a cross-reference to them shows.
             let anchor = match node {
                 Node::Section(s) => s.id.as_ref().map(|id| {
@@ -135,6 +145,7 @@ impl Transformer for Links {
                 "anchors": anchors,
                 "links": links,
                 "labels": labels,
+                "names": names,
             }),
             diagnostics: vec![],
             dependencies: vec![],
@@ -185,6 +196,14 @@ fn is_std_ref(r: &PendingReference) -> bool {
     r.domain == "std" && r.role == "ref"
 }
 
+/// A label's name as references match it: lower-cased, its spaces one.
+fn label_name(name: &str) -> String {
+    name.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
 /// What the apply pass knows about the whole site.
 struct Site<'a> {
     /// Every source file.
@@ -204,6 +223,18 @@ impl Site<'_> {
         }
         // A directory link such as `guide/` is fine if anything is inside.
         path.ends_with('/') && self.files.iter().any(|f| f.starts_with(path))
+    }
+
+    /// The anchor a `std:ref` to `target` points to: an anchor of that id,
+    /// else the first label of that name.
+    fn ref_anchor(&self, target: &str) -> Option<String> {
+        if !self.label(target).is_empty() {
+            return Some(target.to_owned());
+        }
+        let name = label_name(target);
+        self.pages?
+            .values()
+            .find_map(|page| page["names"].get(&name)?.as_str().map(str::to_owned))
     }
 
     /// The documents defining the anchor `label`, in source order.
@@ -234,18 +265,19 @@ impl Site<'_> {
         if let Node::PendingReference(r) = node
             && is_std_ref(r)
         {
-            if self.label(&r.target).is_empty() {
+            let Some(id) = self.ref_anchor(&r.target) else {
                 return;
-            }
+            };
             let r = std::mem::take(r);
             *node = Node::Link(Link {
                 span: r.span,
-                url: format!("#{}", r.target),
+                url: format!("#{id}"),
                 title: None,
-                // An untitled reference shows the anchor's title.
-                children: if r.explicit { r.children } else { Vec::new() },
+                // An untitled reference shows the anchor's title, unless it
+                // brings text of its own (a figure's caption).
+                children: r.children,
                 target: Some(LinkTarget {
-                    label: Some(r.target),
+                    label: Some(id),
                     ..LinkTarget::default()
                 }),
             });
@@ -368,9 +400,10 @@ impl Site<'_> {
                 // Links to the page, or to a label it defines first.
                 *from != source
                     && (strings("links").contains(&source)
-                        || strings("labels")
-                            .iter()
-                            .any(|label| self.label(label).first() == Some(&source)))
+                        || strings("labels").iter().any(|label| {
+                            self.ref_anchor(label)
+                                .is_some_and(|id| self.label(&id).first() == Some(&source))
+                        }))
             })
             .map(|(from, page)| {
                 let title = page["title"].as_str().unwrap_or(from);
@@ -786,6 +819,74 @@ mod tests {
         }
         // Object targets are anchors: no broken-anchor, and no warning at all.
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+
+    #[tokio::test]
+    async fn std_refs_find_labels_by_name() {
+        use lsdocs_plugin_sdk::doctree::{Anchor, ObjectTarget, PendingReference};
+        // As written (rst ids are made from names), and untitled with
+        // text of its own (a figure's caption).
+        let pending = |target: &str, shown: &[&str]| {
+            Node::Paragraph(Paragraph {
+                children: vec![Node::PendingReference(PendingReference {
+                    domain: "std".into(),
+                    role: "ref".into(),
+                    target: target.into(),
+                    children: shown.iter().map(|t| text(*t)).collect(),
+                    ..PendingReference::default()
+                })],
+                ..Paragraph::default()
+            })
+        };
+        let mut a = Document::new("a.rst");
+        a.children = vec![pending("My  Label", &[]), pending("fig", &["The caption."])];
+        let mut b = Document::new("b.rst");
+        b.children = vec![
+            Node::ObjectTarget(ObjectTarget {
+                id: "my-label".into(),
+                domain: "std".into(),
+                kind: "label".into(),
+                name: "my label".into(),
+                display: Some("Title".into()),
+                ..ObjectTarget::default()
+            }),
+            Node::Anchor(Anchor {
+                id: "fig".into(),
+                ..Anchor::default()
+            }),
+        ];
+        let init = lsdocs_plugin_sdk::Setup::with_settings(
+            InitializeParams {
+                project: ProjectInfo {
+                    files: vec!["a.rst".into(), "b.rst".into()],
+                    ..ProjectInfo::default()
+                },
+                ..InitializeParams::default()
+            },
+            serde_json::Value::Null,
+        );
+        let mut out = testing::run_transform(&plugin(), &init, vec![a, b])
+            .await
+            .unwrap();
+        let (a, diagnostics) = out.remove(0);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let shown: Vec<_> = a
+            .children
+            .iter()
+            .map(|p| match &p.children()[0] {
+                Node::Link(l) => {
+                    let t = l.target.clone().unwrap_or_default();
+                    format!(
+                        "{}#{} {}",
+                        t.document.unwrap_or_default(),
+                        t.anchor.unwrap_or_default(),
+                        plain_text(&l.children)
+                    )
+                }
+                n => panic!("{n:?}"),
+            })
+            .collect();
+        assert_eq!(shown, ["b.rst#my-label Title", "b.rst#fig The caption."]);
     }
 
     #[tokio::test]
