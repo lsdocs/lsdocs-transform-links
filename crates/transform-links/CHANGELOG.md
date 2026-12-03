@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/lsdocs/lsdocs-transform-links/compare/lsdocs-transform-links/v0.1.0...lsdocs-transform-links/v0.2.0) - 2026-12-03
+
+### Added
+
+- [**breaking**] resolve pending std:ref references; ObjectTargets are anchors ([#13](https://github.com/lsdocs/lsdocs-transform-links/pull/13))
+- *(transform-links)* [**breaking**] protocol 1.0-rc.1, file list from the project ([#10](https://github.com/lsdocs/lsdocs-transform-links/pull/10))
+
+### Fixed
+
+- std:ref finds labels by name ([#14](https://github.com/lsdocs/lsdocs-transform-links/pull/14))
+
 ## [0.1.0](https://github.com/lsdocs/lsdocs-transform-links/releases/tag/lsdocs-transform-links/v0.1.0) - 2026-11-22
 
 ### Added
