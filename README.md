@@ -13,7 +13,16 @@ Its settings and behavior are described in the lsdocs documentation
 
 ## Known limitations
 
-- None known.
+- The `backlinks` hook is sent every document (any page can be linked
+  to) and answers with the whole document, even with `backlinks = false`:
+  hook declarations cannot depend on settings.
+- `collect` reads the text inside headings (for titles) but declares only
+  `heading`, as transform-toc does: a hook of another plugin that only
+  rewrites inline nodes (`text` and others) in stage `resolve` is not
+  ordered against it.
+- The exports `links-pages`, `links-titles` and `links-index` are global
+  to the project, so two configured instances of the plugin clash at
+  startup.
 
 ## TODO
 
