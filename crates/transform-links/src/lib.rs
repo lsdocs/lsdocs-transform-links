@@ -1,8 +1,15 @@
-//! First-party transformer for links between documents.
+//! First-party plugin for links between documents.
 //!
-//! The collect pass records each document's title, the anchors it defines
-//! (ids of sections, headings, figures and `anchor` nodes) and the
-//! documents it links to. The apply pass then, for every document:
+//! Five hooks, in stage `resolve`. Two document hooks collect what the
+//! site holds: `collect` records the anchors each document defines (ids of
+//! sections, headings, figures, `anchor` and `object_target` nodes), the
+//! documents and labels it links to, the names of its `std:label` targets
+//! and its first heading (export `links-pages`); `titles` records each
+//! document's `title` metadata (export `links-titles`), and so which
+//! documents there are. The project hook `index` joins the two once
+//! (export `links-index`): each page's title and anchors, the pages
+//! defining each anchor, and the pages linking to each page. Then `apply`,
+//! for every document:
 //!
 //! - **Resolves labels.** A link whose `target` is a `label` gets the
 //!   document defining that anchor (`broken-label` if none does,
@@ -21,9 +28,10 @@
 //! - **Fills in cross-references.** A link with no text, such as
 //!   `[](guide.md#setup)`, gets the title of the heading it points to, or of
 //!   the page if it has no fragment.
-//! - **Adds backlinks** (if enabled): a `custom:backlinks` node at the end of
-//!   the document listing the pages that link to it, by path or by a
-//!   label it defines.
+//!
+//! and `backlinks` (if enabled) adds a `custom:backlinks` node at the end
+//! of the document listing the pages that link to it, by path or by a
+//! label it defines.
 //!
 //! Options:
 //!
@@ -41,16 +49,27 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use lsdocs_plugin_sdk::doctree::{
-    Custom, Link, LinkTarget, List, ListItem, Node, Paragraph, PendingReference, Strong,
+    Custom, Document, Link, LinkTarget, List, ListItem, Node, Paragraph, PendingReference, Strong,
     plain_text, text,
 };
-use lsdocs_plugin_sdk::links::{UrlTarget as Target, resolve_url as resolve};
-use lsdocs_plugin_sdk::protocol::{
-    Diagnostic, ParseTransformEachParams, ParseTransformEachResult, RenderTransformEachParams,
-    RenderTransformEachResult, Severity,
+use lsdocs_plugin_sdk::hooks::{
+    DocumentOutput, Hook, InspectDocument, PerDocument, ProjectOutput, Rewrite, RewriteDocument,
+    RunProject, Whole,
 };
-use lsdocs_plugin_sdk::{Context, Plugin, PluginResult, Transformer, relative_path};
-use serde_json::{Value, json};
+use lsdocs_plugin_sdk::links::{UrlTarget as Target, resolve_url as resolve};
+use lsdocs_plugin_sdk::protocol::{Defines, Diagnostic, NodeDefinition, Severity, Stage};
+use lsdocs_plugin_sdk::{Context, Kind, Plugin, PluginResult, relative_path};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// What each document defines and links to, written by `collect`.
+const PAGES: PerDocument<Page> = PerDocument::new("links-pages");
+
+/// Each document's `title` metadata, written by `titles`.
+const TITLES: PerDocument<Title> = PerDocument::new("links-titles");
+
+/// The site's pages, anchors and backlinks, written by `index`.
+const INDEX: Whole<Index> = Whole::new("links-index");
 
 /// The plugin, as registered with the host.
 pub fn plugin() -> Plugin {
@@ -65,35 +84,153 @@ pub fn plugin() -> Plugin {
                 ],
             )
         })
-        .transformer(Links)
+        // The `backlinks` hook inserts `custom:backlinks` nodes.
+        .defines(|_| Defines {
+            nodes: vec![NodeDefinition {
+                name: "custom:backlinks".into(),
+                ..NodeDefinition::default()
+            }],
+            ..Defines::default()
+        })
+        .hook(
+            // A document none of these kinds is in defines no anchor and
+            // links nowhere: it is left out, and `titles` still lists it.
+            // The heading's inline content (for its title) counts as the
+            // heading. Reads `documents` so generated pages count too.
+            Hook::document("collect", Stage::Resolve)
+                .reads_nodes([
+                    Kind::Section,
+                    Kind::Heading,
+                    Kind::Figure,
+                    Kind::Anchor,
+                    Kind::ObjectTarget,
+                    Kind::PendingReference,
+                    Kind::Link,
+                ])
+                .reads_documents()
+                .writes_export(&PAGES),
+            Collect,
+        )
+        .hook(
+            // Reads no node kind, so it is sent every document: the pages
+            // that exist, generated ones included.
+            Hook::document("titles", Stage::Resolve)
+                .reads_metadata(&["title"])
+                .reads_documents()
+                .writes_export(&TITLES),
+            Titles,
+        )
+        .hook(
+            Hook::project("index", Stage::Resolve)
+                .reads_export(&PAGES)
+                .reads_export(&TITLES)
+                .writes_export(&INDEX),
+            BuildIndex,
+        )
+        .hook(
+            // A document without these kinds has nothing to resolve or
+            // check. The text it inserts fills empty links.
+            Hook::document("apply", Stage::Resolve)
+                .reads_nodes([Kind::Link, Kind::Image, Kind::PendingReference])
+                .reads_export(&INDEX)
+                .reads_documents()
+                .writes_nodes([Kind::Link, Kind::Text, Kind::PendingReference]),
+            Apply,
+        )
+        .hook(
+            // Any page can be linked to, so this reads no node kind and is
+            // sent every document. It runs after `apply`, which would
+            // otherwise come second (it reads the links this writes) and
+            // check the backlinks' own links.
+            Hook::document("backlinks", Stage::Resolve)
+                .reads_export(&INDEX)
+                .reads_documents()
+                .writes_nodes([
+                    Kind::Paragraph,
+                    Kind::Strong,
+                    Kind::Text,
+                    Kind::List,
+                    Kind::ListItem,
+                    Kind::Link,
+                ])
+                .writes_custom(&["backlinks"])
+                .after("transform-links/apply"),
+            Backlinks,
+        )
         .cacheable()
 }
 
-/// The links transformer.
+/// What one document defines and links to.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Page {
+    /// The text of its first heading.
+    heading: Option<String>,
+    /// Its anchors, with the title a cross-reference to them shows.
+    anchors: BTreeMap<String, String>,
+    /// The other documents it links to.
+    links: BTreeSet<String>,
+    /// Labels it links to (and `std:ref` targets), resolved by `index`.
+    labels: BTreeSet<String>,
+    /// Its `std:label` targets by name (as [`label_name`] makes it), to
+    /// their ids.
+    names: BTreeMap<String, String>,
+}
+
+/// One document's `title` metadata, if it is a string.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Title {
+    title: Option<String>,
+}
+
+/// What a page shows of itself to links.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Entry {
+    /// Its title: the `title` metadata, else its first heading, else its
+    /// source path.
+    title: String,
+    /// Its anchors, with their titles.
+    anchors: BTreeMap<String, String>,
+}
+
+/// The site, as `apply` and `backlinks` see it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Index {
+    /// Every document, by source path.
+    pages: BTreeMap<String, Entry>,
+    /// The documents defining each anchor, in source order.
+    defined_in: BTreeMap<String, Vec<String>>,
+    /// The id of the first `std:label` of each name, in source order.
+    names: BTreeMap<String, String>,
+    /// The documents linking to each document, by path or by a label it
+    /// defines first, in source order.
+    backlinks: BTreeMap<String, Vec<String>>,
+}
+
+/// Records what each document defines and links to.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct Links;
+pub struct Collect;
 
-impl Transformer for Links {
-    const READS: bool = true;
-
-    async fn read(
+impl InspectDocument for Collect {
+    async fn run(
         &self,
-        params: ParseTransformEachParams,
+        doc: &Document,
+        out: &mut DocumentOutput,
         _ctx: &Context,
-    ) -> PluginResult<ParseTransformEachResult> {
-        let doc = &params.document;
-        let mut anchors = serde_json::Map::new();
-        let mut links = BTreeSet::new();
-        // Labels linked to, resolved to documents in the apply pass.
-        let mut labels = BTreeSet::new();
-        // Labels by name (`std:ref` targets are names, as written), to ids.
-        let mut names = serde_json::Map::new();
+    ) -> PluginResult<()> {
+        let mut page = Page::default();
         for node in doc.descendants() {
+            if page.heading.is_none()
+                && let Node::Heading(h) = node
+            {
+                page.heading = Some(plain_text(&h.children));
+            }
             if let Node::ObjectTarget(o) = node
                 && o.domain == "std"
                 && o.kind == "label"
             {
-                names.entry(label_name(&o.name)).or_insert(json!(o.id));
+                page.names
+                    .entry(label_name(&o.name))
+                    .or_insert_with(|| o.id.clone());
             }
             // Anchors, with the title a cross-reference to them shows.
             let anchor = match node {
@@ -113,10 +250,10 @@ impl Transformer for Links {
             if let Node::PendingReference(r) = node
                 && is_std_ref(r)
             {
-                labels.insert(r.target.clone());
+                page.labels.insert(r.target.clone());
             }
             if let Some((id, title)) = anchor {
-                anchors.entry(id.clone()).or_insert(json!(title));
+                page.anchors.entry(id.clone()).or_insert(title);
             }
             if let Node::Link(l) = node {
                 if let Some(LinkTarget {
@@ -125,7 +262,7 @@ impl Transformer for Links {
                     ..
                 }) = &l.target
                 {
-                    labels.insert(label.clone());
+                    page.labels.insert(label.clone());
                 }
                 let path = match &l.target {
                     Some(target) => target.document.clone(),
@@ -135,59 +272,164 @@ impl Transformer for Links {
                     },
                 };
                 if let Some(path) = path.filter(|p| *p != doc.source) {
-                    links.insert(path);
+                    page.links.insert(path);
                 }
             }
         }
-        Ok(ParseTransformEachResult {
-            data: json!({
-                "title": doc.title().unwrap_or_else(|| doc.source.clone()),
-                "anchors": anchors,
-                "links": links,
-                "labels": labels,
-                "names": names,
-            }),
-            diagnostics: vec![],
-            dependencies: vec![],
-        })
+        out.export(&PAGES, page)
     }
+}
 
-    async fn apply(
+/// Records each document's `title` metadata.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Titles;
+
+impl InspectDocument for Titles {
+    async fn run(
         &self,
-        params: RenderTransformEachParams,
+        doc: &Document,
+        out: &mut DocumentOutput,
+        _ctx: &Context,
+    ) -> PluginResult<()> {
+        let title = doc
+            .metadata
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        out.export(&TITLES, Title { title })
+    }
+}
+
+/// Builds the [`Index`] from every document's [`Page`] and [`Title`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BuildIndex;
+
+impl RunProject for BuildIndex {
+    async fn run(&self, out: &mut ProjectOutput, ctx: &Context) -> PluginResult<()> {
+        let pages = ctx.read(&PAGES)?;
+        let titles = ctx.read(&TITLES)?;
+        out.export(&INDEX, index(&pages, &titles))
+    }
+}
+
+/// The [`Index`] of the documents in `pages` and `titles` (`titles` has
+/// every document; `pages` those with something to collect).
+fn index(pages: &BTreeMap<String, Page>, titles: &BTreeMap<String, Title>) -> Index {
+    let empty = Page::default();
+    let sources: BTreeSet<&String> = pages.keys().chain(titles.keys()).collect();
+    let mut index = Index::default();
+    for source in sources {
+        let page = pages.get(source).unwrap_or(&empty);
+        let title = titles
+            .get(source)
+            .and_then(|t| t.title.clone())
+            .or_else(|| page.heading.clone())
+            .unwrap_or_else(|| source.clone());
+        for id in page.anchors.keys() {
+            index
+                .defined_in
+                .entry(id.clone())
+                .or_default()
+                .push(source.clone());
+        }
+        for (name, id) in &page.names {
+            index
+                .names
+                .entry(name.clone())
+                .or_insert_with(|| id.clone());
+        }
+        index.pages.insert(
+            source.clone(),
+            Entry {
+                title,
+                anchors: page.anchors.clone(),
+            },
+        );
+    }
+    // Links to a page, or to a label it defines first.
+    let mut backlinks: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (from, page) in pages {
+        let mut targets: BTreeSet<&str> = page.links.iter().map(String::as_str).collect();
+        for label in &page.labels {
+            if let Some(first) = index
+                .ref_anchor(label)
+                .and_then(|id| index.label(&id).first().copied())
+            {
+                targets.insert(first);
+            }
+        }
+        for target in targets.into_iter().filter(|t| *t != from) {
+            backlinks
+                .entry(target.to_owned())
+                .or_default()
+                .push(from.clone());
+        }
+    }
+    index.backlinks = backlinks;
+    index
+}
+
+/// Resolves, checks and fills in the links of each document.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Apply;
+
+impl RewriteDocument for Apply {
+    async fn run(
+        &self,
+        document: &mut Document,
+        out: &mut DocumentOutput<Rewrite>,
         ctx: &Context,
-    ) -> PluginResult<RenderTransformEachResult> {
-        let options = ctx.settings();
-        let flag = |name, default| {
-            options
-                .get(name)
-                .and_then(Value::as_bool)
-                .unwrap_or(default)
-        };
+    ) -> PluginResult<()> {
+        let check = ctx
+            .settings()
+            .get("check")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let index = ctx.read(&INDEX)?;
         let site = Site {
             files: ctx.project().files.iter().map(String::as_str).collect(),
-            pages: params.collected.as_object(),
+            index: &index,
         };
-        let mut document = params.document;
         let mut diagnostics = Vec::new();
         let source = document.source.clone();
         visit(&mut document.children, &mut |node| {
-            site.link(node, &source, flag("check", true), &mut diagnostics)
+            site.link(node, &source, check, &mut diagnostics)
         });
-        if flag("backlinks", false) {
-            let heading = options
-                .get("backlinks_title")
-                .and_then(Value::as_str)
-                .unwrap_or("Pages linking here");
-            if let Some(node) = site.backlinks(&source, heading) {
-                document.children.push(node);
-            }
+        for diagnostic in diagnostics {
+            out.diagnostic(diagnostic);
         }
-        Ok(RenderTransformEachResult {
-            document,
-            diagnostics,
-            dependencies: vec![],
-        })
+        Ok(())
+    }
+}
+
+/// Adds the list of pages linking to each document, if enabled.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Backlinks;
+
+impl RewriteDocument for Backlinks {
+    async fn run(
+        &self,
+        document: &mut Document,
+        _out: &mut DocumentOutput<Rewrite>,
+        ctx: &Context,
+    ) -> PluginResult<()> {
+        let options = ctx.settings();
+        if !options
+            .get("backlinks")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            return Ok(());
+        }
+        let heading = options
+            .get("backlinks_title")
+            .and_then(Value::as_str)
+            .unwrap_or("Pages linking here");
+        let index = ctx.read(&INDEX)?;
+        if let Some(node) = backlinks(&index, &document.source, heading) {
+            document.children.push(node);
+        }
+        Ok(())
     }
 }
 
@@ -204,17 +446,38 @@ fn label_name(name: &str) -> String {
         .to_lowercase()
 }
 
-/// What the apply pass knows about the whole site.
+impl Index {
+    /// The anchor a `std:ref` to `target` points to: an anchor of that id,
+    /// else the first label of that name.
+    fn ref_anchor(&self, target: &str) -> Option<String> {
+        if !self.label(target).is_empty() {
+            return Some(target.to_owned());
+        }
+        self.names.get(&label_name(target)).cloned()
+    }
+
+    /// The documents defining the anchor `label`, in source order.
+    fn label(&self, label: &str) -> Vec<&str> {
+        self.defined_in
+            .get(label)
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect()
+    }
+}
+
+/// What `apply` knows about the whole site.
 struct Site<'a> {
     /// Every source file.
     files: BTreeSet<&'a str>,
-    /// Collected data of every document, by source path.
-    pages: Option<&'a serde_json::Map<String, Value>>,
+    /// Every document.
+    index: &'a Index,
 }
 
 impl Site<'_> {
-    fn page(&self, source: &str) -> Option<&Value> {
-        self.pages?.get(source)
+    fn page(&self, source: &str) -> Option<&Entry> {
+        self.index.pages.get(source)
     }
 
     fn exists(&self, path: &str) -> bool {
@@ -223,28 +486,6 @@ impl Site<'_> {
         }
         // A directory link such as `guide/` is fine if anything is inside.
         path.ends_with('/') && self.files.iter().any(|f| f.starts_with(path))
-    }
-
-    /// The anchor a `std:ref` to `target` points to: an anchor of that id,
-    /// else the first label of that name.
-    fn ref_anchor(&self, target: &str) -> Option<String> {
-        if !self.label(target).is_empty() {
-            return Some(target.to_owned());
-        }
-        let name = label_name(target);
-        self.pages?
-            .values()
-            .find_map(|page| page["names"].get(&name)?.as_str().map(str::to_owned))
-    }
-
-    /// The documents defining the anchor `label`, in source order.
-    fn label(&self, label: &str) -> Vec<&str> {
-        self.pages
-            .into_iter()
-            .flatten()
-            .filter(|(_, page)| page["anchors"].get(label).is_some())
-            .map(|(source, _)| source.as_str())
-            .collect()
     }
 
     /// Checks one link or image, resolves a link's label, and fills in an
@@ -265,7 +506,7 @@ impl Site<'_> {
         if let Node::PendingReference(r) = node
             && is_std_ref(r)
         {
-            let Some(id) = self.ref_anchor(&r.target) else {
+            let Some(id) = self.index.ref_anchor(&r.target) else {
                 return;
             };
             let r = std::mem::take(r);
@@ -287,7 +528,7 @@ impl Site<'_> {
             && let Some(target) = &mut link.target
             && let Some(label) = target.label.clone()
         {
-            let found = self.label(&label);
+            let found = self.index.label(&label);
             match found.as_slice() {
                 [] => {
                     if check {
@@ -340,9 +581,7 @@ impl Site<'_> {
                 }
             },
         };
-        // Without a file list (an older host), only documents are known.
-        let checkable = !self.files.is_empty() || self.pages.is_some();
-        if check && checkable && !self.exists(&path) {
+        if check && !self.exists(&path) {
             let what = if is_image { "image" } else { "link target" };
             warn(
                 out,
@@ -353,8 +592,8 @@ impl Site<'_> {
         }
         let page = self.page(&path);
         let anchor_title = match (&fragment, page) {
-            (Some(fragment), Some(page)) => match page["anchors"].get(fragment) {
-                Some(title) => title.as_str(),
+            (Some(fragment), Some(page)) => match page.anchors.get(fragment) {
+                Some(title) => Some(title.as_str()),
                 None => {
                     if check {
                         warn(
@@ -374,79 +613,64 @@ impl Site<'_> {
         {
             let title = match &fragment {
                 Some(_) => anchor_title,
-                None => page.and_then(|p| p["title"].as_str()),
+                None => page.map(|p| p.title.as_str()),
             };
             if let Some(title) = title.filter(|t| !t.is_empty()) {
                 link.children.push(text(title));
             }
         }
     }
+}
 
-    /// A `custom:backlinks` node listing the documents that link to
-    /// `source`, or `None` if none do.
-    fn backlinks(&self, source: &str, heading: &str) -> Option<Node> {
-        let items: Vec<Node> = self
-            .pages?
-            .iter()
-            .filter(|(from, page)| {
-                let strings = |key: &str| {
-                    page[key]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                        .collect::<Vec<_>>()
-                };
-                // Links to the page, or to a label it defines first.
-                *from != source
-                    && (strings("links").contains(&source)
-                        || strings("labels").iter().any(|label| {
-                            self.ref_anchor(label)
-                                .is_some_and(|id| self.label(&id).first() == Some(&source))
-                        }))
-            })
-            .map(|(from, page)| {
-                let title = page["title"].as_str().unwrap_or(from);
-                ListItem {
-                    children: vec![Node::Paragraph(Paragraph {
-                        children: vec![Node::Link(Link {
-                            url: relative_path(source, from),
-                            target: Some(LinkTarget {
-                                document: Some(from.clone()),
-                                ..LinkTarget::default()
-                            }),
-                            children: vec![text(title)],
-                            ..Link::default()
-                        })],
-                        ..Paragraph::default()
-                    })],
-                    ..ListItem::default()
-                }
-                .into()
-            })
-            .collect();
-        if items.is_empty() {
-            return None;
-        }
-        Some(Node::Custom(Custom {
-            kind: "backlinks".into(),
-            attrs: BTreeMap::new(),
-            children: vec![
-                Node::Paragraph(Paragraph {
-                    children: vec![Node::Strong(Strong {
-                        children: vec![text(heading)],
-                        ..Strong::default()
+/// A `custom:backlinks` node listing the documents that link to `source`,
+/// or `None` if none do.
+fn backlinks(index: &Index, source: &str, heading: &str) -> Option<Node> {
+    let items: Vec<Node> = index
+        .backlinks
+        .get(source)
+        .into_iter()
+        .flatten()
+        .map(|from| {
+            let title = index.pages.get(from).map_or(from.as_str(), |p| &p.title);
+            ListItem {
+                children: vec![Node::Paragraph(Paragraph {
+                    children: vec![Node::Link(Link {
+                        url: relative_path(source, from),
+                        target: Some(LinkTarget {
+                            document: Some(from.clone()),
+                            ..LinkTarget::default()
+                        }),
+                        children: vec![text(title)],
+                        ..Link::default()
                     })],
                     ..Paragraph::default()
-                }),
-                Node::List(List {
-                    children: items,
-                    ..List::default()
-                }),
-            ],
-            span: None,
-        }))
+                })],
+                ..ListItem::default()
+            }
+            .into()
+        })
+        .collect();
+    if items.is_empty() {
+        return None;
     }
+    Some(Node::Custom(Custom {
+        kind: "backlinks".into(),
+        attrs: BTreeMap::new(),
+        children: vec![
+            Node::Paragraph(Paragraph {
+                children: vec![Node::Strong(Strong {
+                    children: vec![text(heading)],
+                    ..Strong::default()
+                })],
+                ..Paragraph::default()
+            }),
+            Node::List(List {
+                children: items,
+                ..List::default()
+            }),
+        ],
+        span: None,
+    }))
 }
 
 /// Calls `f` on every node, parents before children.
@@ -466,6 +690,86 @@ mod tests {
     use lsdocs_plugin_sdk::doctree::{Document, Heading, Image, Span};
     use lsdocs_plugin_sdk::protocol::{InitializeParams, ProjectInfo};
     use lsdocs_plugin_sdk::testing;
+    use serde_json::json;
+
+    #[test]
+    fn declares_hooks() {
+        let plugin = plugin();
+        let setup = plugin.setup(&InitializeParams::default()).unwrap();
+        let caps = plugin.capabilities_for(&setup);
+        assert_eq!(
+            serde_json::to_value(&caps.hooks).unwrap(),
+            json!([
+                {
+                    "id": "collect",
+                    "scope": "document",
+                    "stage": "resolve",
+                    "reads": [
+                        { "node": "section" },
+                        { "node": "heading" },
+                        { "node": "figure" },
+                        { "node": "anchor" },
+                        { "node": "object_target" },
+                        { "node": "pending_reference" },
+                        { "node": "link" },
+                        { "documents": {} },
+                    ],
+                    "writes": [{ "export": "links-pages" }],
+                },
+                {
+                    "id": "titles",
+                    "scope": "document",
+                    "stage": "resolve",
+                    "reads": [{ "metadata": "title" }, { "documents": {} }],
+                    "writes": [{ "export": "links-titles" }],
+                },
+                {
+                    "id": "index",
+                    "scope": "project",
+                    "stage": "resolve",
+                    "reads": [{ "export": "links-pages" }, { "export": "links-titles" }],
+                    "writes": [{ "export": "links-index" }],
+                },
+                {
+                    "id": "apply",
+                    "scope": "document",
+                    "stage": "resolve",
+                    "reads": [
+                        { "node": "link" },
+                        { "node": "image" },
+                        { "node": "pending_reference" },
+                        { "export": "links-index" },
+                        { "documents": {} },
+                    ],
+                    "writes": [
+                        { "node": "link" },
+                        { "node": "text" },
+                        { "node": "pending_reference" },
+                    ],
+                },
+                {
+                    "id": "backlinks",
+                    "scope": "document",
+                    "stage": "resolve",
+                    "reads": [{ "export": "links-index" }, { "documents": {} }],
+                    "writes": [
+                        { "node": "paragraph" },
+                        { "node": "strong" },
+                        { "node": "text" },
+                        { "node": "list" },
+                        { "node": "list_item" },
+                        { "node": "link" },
+                        { "node": "custom:backlinks" },
+                    ],
+                    "after": ["transform-links/apply"],
+                },
+            ])
+        );
+        assert_eq!(
+            serde_json::to_value(&caps.defines).unwrap(),
+            json!({ "nodes": [{ "name": "custom:backlinks" }] })
+        );
+    }
 
     fn heading(level: u8, id: &str, title: &str) -> Node {
         Node::Heading(Heading {
@@ -533,7 +837,7 @@ mod tests {
             },
             options,
         );
-        testing::run_transform(&plugin, &init, site())
+        testing::run_hooks_in(&plugin, &testing::context(&init), site())
             .await
             .unwrap()
     }
@@ -622,7 +926,7 @@ mod tests {
             },
             json!({"backlinks": true}),
         );
-        let out = testing::run_transform(&plugin(), &init, vec![a, b])
+        let out = testing::run_hooks_in(&plugin(), &testing::context(&init), vec![a, b])
             .await
             .unwrap();
         let backlinks =
@@ -705,7 +1009,7 @@ mod tests {
             },
             serde_json::Value::Null,
         );
-        let mut out = testing::run_transform(&plugin(), &init, vec![a, b])
+        let mut out = testing::run_hooks_in(&plugin(), &testing::context(&init), vec![a, b])
             .await
             .unwrap();
         let (a, diagnostics) = out.remove(0);
@@ -790,7 +1094,7 @@ mod tests {
             },
             serde_json::Value::Null,
         );
-        let mut out = testing::run_transform(&plugin(), &init, vec![a, b])
+        let mut out = testing::run_hooks_in(&plugin(), &testing::context(&init), vec![a, b])
             .await
             .unwrap();
         let (a, diagnostics) = out.remove(0);
@@ -865,7 +1169,7 @@ mod tests {
             },
             serde_json::Value::Null,
         );
-        let mut out = testing::run_transform(&plugin(), &init, vec![a, b])
+        let mut out = testing::run_hooks_in(&plugin(), &testing::context(&init), vec![a, b])
             .await
             .unwrap();
         let (a, diagnostics) = out.remove(0);
@@ -887,6 +1191,39 @@ mod tests {
             })
             .collect();
         assert_eq!(shown, ["b.rst#my-label Title", "b.rst#fig The caption."]);
+    }
+
+    #[tokio::test]
+    async fn pages_without_anchors_or_links_count() {
+        // `plain.md` has no node kind `collect` reads (it is not sent
+        // it), and no source file: it exists, and is titled, through
+        // `titles` alone.
+        let mut index = Document::new("index.md");
+        index.children = vec![link("plain.md", "", 1), link("bare.md", "", 2)];
+        let mut plain = Document::new("plain.md");
+        plain.metadata.insert("title".into(), json!("Plain"));
+        plain.children = vec![Node::Paragraph(Paragraph {
+            children: vec![text("Just text.")],
+            ..Paragraph::default()
+        })];
+        let bare = Document::new("bare.md");
+        let init = lsdocs_plugin_sdk::Setup::with_settings(
+            InitializeParams::default(),
+            json!({"backlinks": true}),
+        );
+        let out = testing::run_hooks_in(
+            &plugin(),
+            &testing::context(&init),
+            vec![index, plain, bare],
+        )
+        .await
+        .unwrap();
+        let (index, diagnostics) = &out[0];
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_eq!(texts(index), ["plain.md=Plain", "bare.md=bare.md"]);
+        for (doc, _) in &out[1..] {
+            assert_eq!(texts(doc).last().unwrap(), "index.md=index.md");
+        }
     }
 
     #[tokio::test]
