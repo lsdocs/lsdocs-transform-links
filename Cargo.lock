@@ -90,7 +90,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-plugin-sdk"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#037e4b09590c58db946b2a78840a76588d7aedb0"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#bbe2b427733e3c010e609971aa9bacff8752c5c7"
 dependencies = [
  "lsdocs-protocol",
  "lsdocs-rpc",
@@ -103,7 +103,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-protocol"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#32de0a1041728057ecdd85ca20a562e307818f20"
+source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#a0761c5b8aaf01d5aad55e1f47d5ecc34c0f9543"
 dependencies = [
  "lsdocs-doctree",
  "rmp-serde",
@@ -115,7 +115,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-rpc"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#037e4b09590c58db946b2a78840a76588d7aedb0"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#bbe2b427733e3c010e609971aa9bacff8752c5c7"
 dependencies = [
  "bytes",
  "futures-util",
@@ -136,6 +136,7 @@ name = "lsdocs-transform-links"
 version = "0.1.0"
 dependencies = [
  "lsdocs-plugin-sdk",
+ "serde",
  "serde_json",
  "tokio",
 ]
