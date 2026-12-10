@@ -6,10 +6,49 @@ are plugins.
 
 `crates/transform-links` (`lsdocs-transform-links`, builtin
 `transform-links`): checks and resolves links between pages, reporting
-broken ones as warnings.
+broken ones as warnings, and resolves every `pending_reference` against
+the `link-targets` collection.
 
 Its settings and behavior are described in the lsdocs documentation
 (https://lsdocs.github.io, "transform-links").
+
+## The `link-targets` collection
+
+Every plugin that provides link targets writes them to the collection
+`link-targets`, which this plugin defines and reads (Rust:
+`lsdocs_transform_links::{LINK_TARGETS, LinkTargetEntry}`). Each entry is
+a record:
+
+| Field | Shape | Meaning |
+|---|---|---|
+| `domain` | `string` | `py`, `cpp`, ..., or `std` for labels, terms and documents. |
+| `kind` | `string` | The object type: `function`, `class`, `label`, `doc`, ... |
+| `name` | `string` | The name references use (`os.path.join`, a label). |
+| `target` | `target` | A document and anchor of this site, or an external `url`. |
+| `title` | optional `inline` | What an untitled reference shows. |
+| `priority` | optional `integer` | Lower wins among matches (missing is `0`). |
+
+Its `collect` hook writes one `std:label` entry per anchor (named by its
+id; titled by its heading or display name) and one entry per
+`object_target` (its own domain, kind and name).
+
+Its `resolve` hook turns a `pending_reference` (domain, role, target,
+scope) into a link to the entry it names:
+
+- the entry's domain is the reference's (role `any`: any domain);
+- the role takes the entry's kind, from Sphinx's tables (`py:meth` takes
+  `method`, `classmethod`, `staticmethod`; `std:ref` takes `label`; ...);
+  a role not in the table takes the kind of its own name;
+- the name is the target in each enclosing scope, innermost first, then
+  the bare target (`std` labels and terms compare lower-cased, spaces
+  collapsed).
+
+For each name in turn, local entries win over external ones (those with
+`target.url`; setting `prefer = "external"` turns this round), then the
+lowest `priority`, then collection order. An untitled reference (no
+children) shows the entry's title; without one, a local link gets its
+anchor's title from `apply` and an external one shows the target. A
+reference nothing names is left for the host to report.
 
 ## Known limitations
 
@@ -20,9 +59,12 @@ Its settings and behavior are described in the lsdocs documentation
   `heading`, as transform-toc does: a hook of another plugin that only
   rewrites inline nodes (`text` and others) in stage `resolve` is not
   ordered against it.
-- The exports `links-pages`, `links-titles` and `links-index` are global
-  to the project, so two configured instances of the plugin clash at
-  startup.
+- The collections `links-pages`, `links-titles` and `links-index` are
+  global to the project, so two configured instances of the plugin both
+  write them.
+- `resolve` declares the links it writes and their text: a title with
+  other inline kinds (`inline_code`, ...) is not ordered against hooks
+  that read those kinds.
 
 ## TODO
 
