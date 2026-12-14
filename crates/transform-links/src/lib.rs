@@ -1,7 +1,7 @@
 //! First-party plugin for links between documents, and the site's link
 //! resolver.
 //!
-//! Six hooks, in stage `resolve`. Two document hooks collect what the
+//! Six hooks, in stage `edit`. Two document hooks collect what the
 //! site holds: `collect` records the anchors each document defines (ids of
 //! sections, headings, figures, `anchor` and `object_target` nodes), the
 //! documents and labels it links to, the names of its `std:label` targets
@@ -113,7 +113,7 @@ pub fn plugin() -> Plugin {
             // links nowhere: it is left out, and `titles` still lists it.
             // The heading's inline content (for its title) counts as the
             // heading. Reads `documents` so generated pages count too.
-            Hook::document("collect", Stage::Resolve)
+            Hook::document("collect", Stage::Edit)
                 .reads_nodes([
                     Kind::Section,
                     Kind::Heading,
@@ -131,14 +131,14 @@ pub fn plugin() -> Plugin {
         .hook(
             // Reads no node kind, so it is sent every document: the pages
             // that exist, generated ones included.
-            Hook::document("titles", Stage::Resolve)
+            Hook::document("titles", Stage::Edit)
                 .reads_metadata(&["title"])
                 .reads_documents()
                 .writes(&TITLES),
             Titles,
         )
         .hook(
-            Hook::project("index", Stage::Resolve)
+            Hook::project("index", Stage::Edit)
                 .reads(&PAGES)
                 .reads(&TITLES)
                 .writes(&INDEX),
@@ -149,7 +149,7 @@ pub fn plugin() -> Plugin {
             // plugin's link targets. A title it inserts is declared as
             // text: a title with other inline kinds is not ordered
             // against their readers.
-            Hook::document("resolve", Stage::Resolve)
+            Hook::document("resolve", Stage::Edit)
                 .reads_nodes([Kind::PendingReference])
                 .reads(&LINK_TARGETS)
                 .reads_documents()
@@ -159,7 +159,7 @@ pub fn plugin() -> Plugin {
         .hook(
             // A document without these kinds has nothing to check. The
             // text it inserts fills empty links.
-            Hook::document("apply", Stage::Resolve)
+            Hook::document("apply", Stage::Edit)
                 .reads_nodes([Kind::Link, Kind::Image])
                 .reads(&INDEX)
                 .reads_documents()
@@ -171,7 +171,7 @@ pub fn plugin() -> Plugin {
             // sent every document. It runs after `apply`, which would
             // otherwise come second (it reads the links this writes) and
             // check the backlinks' own links.
-            Hook::document("backlinks", Stage::Resolve)
+            Hook::document("backlinks", Stage::Edit)
                 .reads(&INDEX)
                 .reads_documents()
                 .writes_nodes([
@@ -820,7 +820,7 @@ mod tests {
                 {
                     "id": "collect",
                     "scope": "document",
-                    "stage": "resolve",
+                    "stage": "edit",
                     "reads": [
                         { "node": "section" },
                         { "node": "heading" },
@@ -836,21 +836,21 @@ mod tests {
                 {
                     "id": "titles",
                     "scope": "document",
-                    "stage": "resolve",
+                    "stage": "edit",
                     "reads": [{ "metadata": "title" }, { "documents": {} }],
                     "writes": [titles],
                 },
                 {
                     "id": "index",
                     "scope": "project",
-                    "stage": "resolve",
+                    "stage": "edit",
                     "reads": [pages, titles],
                     "writes": [index],
                 },
                 {
                     "id": "resolve",
                     "scope": "document",
-                    "stage": "resolve",
+                    "stage": "edit",
                     "reads": [
                         { "node": "pending_reference" },
                         targets,
@@ -865,7 +865,7 @@ mod tests {
                 {
                     "id": "apply",
                     "scope": "document",
-                    "stage": "resolve",
+                    "stage": "edit",
                     "reads": [
                         { "node": "link" },
                         { "node": "image" },
@@ -877,7 +877,7 @@ mod tests {
                 {
                     "id": "backlinks",
                     "scope": "document",
-                    "stage": "resolve",
+                    "stage": "edit",
                     "reads": [index, { "documents": {} }],
                     "writes": [
                         { "node": "paragraph" },

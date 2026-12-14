@@ -81,7 +81,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 [[package]]
 name = "lsdocs-doctree"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-doctree?branch=main#0c72fb0526a2ef6554068905d334ea89625e6beb"
+source = "git+https://github.com/lsdocs/lsdocs-doctree?branch=main#9abf480f4565be450cac055ec486f8963582c460"
 dependencies = [
  "serde",
  "serde_json",
@@ -90,7 +90,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-plugin-sdk"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#50fb6cb50d463423bc334aefd35abf524871cadd"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#c1d4c18f6b68295d23bb7d697d7d803f046e6c92"
 dependencies = [
  "lsdocs-plugin-sdk-derive",
  "lsdocs-protocol",
@@ -104,7 +104,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-plugin-sdk-derive"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#50fb6cb50d463423bc334aefd35abf524871cadd"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#c1d4c18f6b68295d23bb7d697d7d803f046e6c92"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -114,7 +114,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-protocol"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#5c636df173817dd48f601cef87fb2444f680ca2b"
+source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#18ccea29c395bb40ede42b30f70a9e91ac358d51"
 dependencies = [
  "lsdocs-doctree",
  "rmp-serde",
@@ -126,7 +126,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-rpc"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#50fb6cb50d463423bc334aefd35abf524871cadd"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#c1d4c18f6b68295d23bb7d697d7d803f046e6c92"
 dependencies = [
  "bytes",
  "futures-util",
