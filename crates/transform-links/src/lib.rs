@@ -63,7 +63,7 @@ use lsdocs_plugin_sdk::doctree::{
     plain_text, text,
 };
 use lsdocs_plugin_sdk::hooks::{
-    Collection, DocumentOutput, EntryOf, Hook, InspectDocument, ProjectOutput, Rewrite,
+    Collection, DocumentOutput, EntryOf, Hook, InspectDocument, Priority, ProjectOutput, Rewrite,
     RewriteDocument, RunProject,
 };
 use lsdocs_plugin_sdk::links::{UrlTarget as Target, resolve_url as resolve};
@@ -112,8 +112,9 @@ pub fn plugin() -> Plugin {
             // A document none of these kinds is in defines no anchor and
             // links nowhere: it is left out, and `titles` still lists it.
             // The heading's inline content (for its title) counts as the
-            // heading. Reads `documents` so generated pages count too.
+            // heading. Late in the stage, so heading text is final.
             Hook::document("collect", Stage::Edit)
+                .priority(Priority::LATE)
                 .reads_nodes([
                     Kind::Section,
                     Kind::Heading,
@@ -123,7 +124,6 @@ pub fn plugin() -> Plugin {
                     Kind::PendingReference,
                     Kind::Link,
                 ])
-                .reads_documents()
                 .writes(&PAGES)
                 .writes(&LINK_TARGETS),
             Collect,
@@ -132,13 +132,14 @@ pub fn plugin() -> Plugin {
             // Reads no node kind, so it is sent every document: the pages
             // that exist, generated ones included.
             Hook::document("titles", Stage::Edit)
+                .priority(Priority::LATE)
                 .reads_metadata(&["title"])
-                .reads_documents()
                 .writes(&TITLES),
             Titles,
         )
         .hook(
             Hook::project("index", Stage::Edit)
+                .priority(750)
                 .reads(&PAGES)
                 .reads(&TITLES)
                 .writes(&INDEX),
@@ -148,11 +149,12 @@ pub fn plugin() -> Plugin {
             // Every reference of every plugin, resolved against every
             // plugin's link targets. A title it inserts is declared as
             // text: a title with other inline kinds is not ordered
-            // against their readers.
+            // against their readers. After every hook that writes link
+            // targets at a lower priority.
             Hook::document("resolve", Stage::Edit)
+                .priority(800)
                 .reads_nodes([Kind::PendingReference])
                 .reads(&LINK_TARGETS)
-                .reads_documents()
                 .writes_nodes([Kind::Link, Kind::Text, Kind::PendingReference]),
             Resolve,
         )
@@ -160,20 +162,19 @@ pub fn plugin() -> Plugin {
             // A document without these kinds has nothing to check. The
             // text it inserts fills empty links.
             Hook::document("apply", Stage::Edit)
+                .priority(850)
                 .reads_nodes([Kind::Link, Kind::Image])
                 .reads(&INDEX)
-                .reads_documents()
                 .writes_nodes([Kind::Link, Kind::Text]),
             Apply,
         )
         .hook(
             // Any page can be linked to, so this reads no node kind and is
-            // sent every document. It runs after `apply`, which would
-            // otherwise come second (it reads the links this writes) and
-            // check the backlinks' own links.
+            // sent every document. It runs after `apply`, so `apply` does
+            // not check the backlinks' own links.
             Hook::document("backlinks", Stage::Edit)
+                .priority(Priority::LAST)
                 .reads(&INDEX)
-                .reads_documents()
                 .writes_nodes([
                     Kind::Paragraph,
                     Kind::Strong,
@@ -182,8 +183,7 @@ pub fn plugin() -> Plugin {
                     Kind::ListItem,
                     Kind::Link,
                 ])
-                .writes_custom(&["backlinks"])
-                .after("transform-links/apply"),
+                .writes_custom(&["backlinks"]),
             Backlinks,
         )
         .cacheable()
@@ -819,6 +819,7 @@ mod tests {
             json!([
                 {
                     "id": "collect",
+                    "priority": 700,
                     "scope": "document",
                     "stage": "edit",
                     "reads": [
@@ -829,19 +830,20 @@ mod tests {
                         { "node": "object_target" },
                         { "node": "pending_reference" },
                         { "node": "link" },
-                        { "documents": {} },
                     ],
                     "writes": [pages, targets],
                 },
                 {
                     "id": "titles",
+                    "priority": 700,
                     "scope": "document",
                     "stage": "edit",
-                    "reads": [{ "metadata": "title" }, { "documents": {} }],
+                    "reads": [{ "metadata": "title" }],
                     "writes": [titles],
                 },
                 {
                     "id": "index",
+                    "priority": 750,
                     "scope": "project",
                     "stage": "edit",
                     "reads": [pages, titles],
@@ -849,12 +851,12 @@ mod tests {
                 },
                 {
                     "id": "resolve",
+                    "priority": 800,
                     "scope": "document",
                     "stage": "edit",
                     "reads": [
                         { "node": "pending_reference" },
                         targets,
-                        { "documents": {} },
                     ],
                     "writes": [
                         { "node": "link" },
@@ -864,21 +866,22 @@ mod tests {
                 },
                 {
                     "id": "apply",
+                    "priority": 850,
                     "scope": "document",
                     "stage": "edit",
                     "reads": [
                         { "node": "link" },
                         { "node": "image" },
                         index,
-                        { "documents": {} },
                     ],
                     "writes": [{ "node": "link" }, { "node": "text" }],
                 },
                 {
                     "id": "backlinks",
+                    "priority": 900,
                     "scope": "document",
                     "stage": "edit",
-                    "reads": [index, { "documents": {} }],
+                    "reads": [index],
                     "writes": [
                         { "node": "paragraph" },
                         { "node": "strong" },
@@ -888,7 +891,6 @@ mod tests {
                         { "node": "link" },
                         { "node": "custom:backlinks" },
                     ],
-                    "after": ["transform-links/apply"],
                 },
             ])
         );
@@ -896,6 +898,35 @@ mod tests {
             serde_json::to_value(&caps.defines).unwrap(),
             json!({ "nodes": [{ "name": "custom:backlinks" }] })
         );
+    }
+
+    #[test]
+    fn collect_reads_heading_text_after_rewriters() {
+        // Hooks that rewrite heading text (substitutions, roles) run at
+        // the default priority or lower: `collect` and `titles` see their
+        // result, and the rest follow in the order they depend on.
+        let plugin = plugin();
+        let setup = plugin.setup(&InitializeParams::default()).unwrap();
+        let caps = plugin.capabilities_for(&setup);
+        let order: Vec<(&str, u16)> = caps
+            .hooks
+            .iter()
+            .map(|h| (h.id.as_str(), h.priority))
+            .collect();
+        let ids: Vec<&str> = order.iter().map(|(id, _)| *id).collect();
+        assert_eq!(
+            ids,
+            [
+                "collect",
+                "titles",
+                "index",
+                "resolve",
+                "apply",
+                "backlinks"
+            ]
+        );
+        assert!(order[0].1 >= Priority::LATE && order[1].1 >= Priority::LATE);
+        assert!(order[1..].windows(2).all(|w| w[0].1 < w[1].1), "{order:?}");
     }
 
     fn heading(level: u8, id: &str, title: &str) -> Node {
