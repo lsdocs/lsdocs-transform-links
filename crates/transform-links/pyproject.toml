@@ -8,6 +8,7 @@ build-backend = "maturin"
 [project]
 name = "lsdocs-transform-links"
 description = "The lsdocs transform-links plugin, as an executable."
+readme = "README.md"
 license = "Apache-2.0 OR MIT"
 requires-python = ">=3.11"
 dynamic = ["version"]
