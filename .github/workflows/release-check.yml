@@ -27,3 +27,60 @@ jobs:
     uses: lsdocs/.github/.github/workflows/check-crates.yml@main
     permissions:
       contents: read
+
+  # The lsdocs-transform-links executable: its archives, wheels and npm packages
+  # (artifacts unused).
+  exe:
+    if: >-
+      github.event_name == 'pull_request'
+      && startsWith(github.head_ref, 'release-plz-')
+      && !github.event.pull_request.draft
+    uses: lsdocs/.github/.github/workflows/build-bin.yml@main
+    permissions:
+      contents: read
+    with:
+      package: lsdocs-transform-links
+
+  exe-wheels:
+    if: >-
+      github.event_name == 'pull_request'
+      && startsWith(github.head_ref, 'release-plz-')
+      && !github.event.pull_request.draft
+    uses: lsdocs/.github/.github/workflows/build-wheels.yml@main
+    permissions:
+      contents: read
+    with:
+      working-directory: crates/transform-links
+      bindings: bin
+
+  # The version the executable's npm packages get: lsdocs-transform-links's.
+  exe-version:
+    if: >-
+      github.event_name == 'pull_request'
+      && startsWith(github.head_ref, 'release-plz-')
+      && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: crates/transform-links/Cargo.toml
+          sparse-checkout-cone-mode: false
+      - id: version
+        run: >-
+          echo "version=$(sed -n 's/^version = "\(.*\)"/\1/p'
+          crates/transform-links/Cargo.toml)" >> "$GITHUB_OUTPUT"
+
+  npm-exe:
+    needs: [exe-version, exe]
+    uses: lsdocs/.github/.github/workflows/build-npm-bin.yml@main
+    permissions:
+      contents: read
+    with:
+      binary: lsdocs-transform-links
+      npm-name: "@lsdocs/transform-links"
+      version: ${{ needs.exe-version.outputs.version }}

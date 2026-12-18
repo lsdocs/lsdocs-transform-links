@@ -6,6 +6,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+# The wheel's pyproject.toml (PyPI's lsdocs-transform-links) stays out of the crate.
+exclude = ["pyproject.toml"]
 
 [lints]
 workspace = true
@@ -17,3 +19,8 @@ serde_json.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }
+
+# `cargo binstall lsdocs-transform-links` installs the `lsdocs-transform-links`
+# executable from the `lsdocs-transform-links/v<version>` release (tag.yml).
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/{ name }/v{ version }/{ name }-{ target }{ archive-suffix }"
