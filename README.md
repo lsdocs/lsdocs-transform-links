@@ -50,6 +50,23 @@ children) shows the entry's title; without one, a local link gets its
 anchor's title from `apply` and an external one shows the target. A
 reference nothing names is left for the host to report.
 
+## The executable
+
+lsdocs has the plugin built in. The `lsdocs-transform-links` executable is the same
+plugin on its own, for a version other than the one built into lsdocs:
+install it with `cargo binstall lsdocs-transform-links`, `pip install lsdocs-transform-links` or
+`npm install -g @lsdocs/transform-links`, then use it in place of the
+built-in with
+
+```toml
+[[plugins]]
+name = "transform-links"
+command = ["lsdocs-transform-links", "run-plugin"]
+```
+
+It has no commands of its own; `--version` prints the plugin's version
+and protocol version.
+
 ## Known limitations
 
 - The `backlinks` hook is sent every document (any page can be linked
