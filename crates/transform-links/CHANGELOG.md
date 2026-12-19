@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/lsdocs/lsdocs-transform-links/compare/lsdocs-transform-links/v0.1.0...lsdocs-transform-links/v0.2.0) - 2026-12-19
+
+### Added
+
+- [**breaking**] resolve roles from link-roles; drop the Sphinx table ([#28](https://github.com/lsdocs/lsdocs-transform-links/pull/28))
+- the lsdocs-transform-links executable ([#25](https://github.com/lsdocs/lsdocs-transform-links/pull/25))
+- [**breaking**] protocol 1.0-rc.5 priorities ([#24](https://github.com/lsdocs/lsdocs-transform-links/pull/24))
+- [**breaking**] new stage names ([#23](https://github.com/lsdocs/lsdocs-transform-links/pull/23))
+- [**breaking**] resolve pending std:ref references; ObjectTargets are anchors ([#13](https://github.com/lsdocs/lsdocs-transform-links/pull/13))
+- *(transform-links)* [**breaking**] protocol 1.0-rc.1, file list from the project ([#10](https://github.com/lsdocs/lsdocs-transform-links/pull/10))
+
+### Fixed
+
+- a role entry taking any kind keeps the union open ([#29](https://github.com/lsdocs/lsdocs-transform-links/pull/29))
+- a README for the PyPI package ([#27](https://github.com/lsdocs/lsdocs-transform-links/pull/27))
+- std:ref finds labels by name ([#14](https://github.com/lsdocs/lsdocs-transform-links/pull/14))
+
+### Other
+
+- [**breaking**] collections and typed syntax items ([#22](https://github.com/lsdocs/lsdocs-transform-links/pull/22))
+- declare hooks ([#17](https://github.com/lsdocs/lsdocs-transform-links/pull/17))
+
 ## [0.1.0](https://github.com/lsdocs/lsdocs-transform-links/releases/tag/lsdocs-transform-links/v0.1.0) - 2026-11-22
 
 ### Added
