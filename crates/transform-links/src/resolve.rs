@@ -1,7 +1,7 @@
 //! The `link-targets` collection, and resolving `pending_reference` nodes
 //! against it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use lsdocs_plugin_sdk::doctree::{Document, Link, Node, PendingReference, text};
 use lsdocs_plugin_sdk::hooks::{Collection, DocumentOutput, EntryOf, Rewrite, RewriteDocument};
@@ -83,9 +83,11 @@ const STD_ROLES: &[(&str, &[&str])] = &[
 type RoleRule = (Vec<String>, Vec<String>);
 
 /// Every declared role, entries for one domain and role united: their
-/// kinds together, their domains in order of first appearance.
+/// kinds together (any kind if one entry takes any), their domains in
+/// order of first appearance.
 fn roles_of(entries: &[EntryOf<LinkRoleEntry>]) -> HashMap<(String, String), RoleRule> {
     let mut out: HashMap<(String, String), RoleRule> = HashMap::new();
+    let mut any = HashSet::new();
     let std = STD_ROLES.iter().map(|(role, kinds)| LinkRoleEntry {
         domain: "std".into(),
         role: (*role).into(),
@@ -93,7 +95,11 @@ fn roles_of(entries: &[EntryOf<LinkRoleEntry>]) -> HashMap<(String, String), Rol
         domains: vec!["std".into()],
     });
     for entry in std.chain(entries.iter().map(|e| e.value.clone())) {
-        let (kinds, domains) = out.entry((entry.domain, entry.role)).or_default();
+        let key = (entry.domain, entry.role);
+        if entry.kinds.is_empty() {
+            any.insert(key.clone());
+        }
+        let (kinds, domains) = out.entry(key).or_default();
         for kind in entry.kinds {
             if !kinds.contains(&kind) {
                 kinds.push(kind);
@@ -103,6 +109,11 @@ fn roles_of(entries: &[EntryOf<LinkRoleEntry>]) -> HashMap<(String, String), Rol
             if !domains.contains(&domain) {
                 domains.push(domain);
             }
+        }
+    }
+    for key in any {
+        if let Some((kinds, _)) = out.get_mut(&key) {
+            kinds.clear();
         }
     }
     out
@@ -494,6 +505,22 @@ mod tests {
             expected
         );
         assert_eq!(found_with(&entries, &[b, a], false, &r), expected);
+    }
+
+    #[test]
+    fn any_kind_survives_a_union() {
+        // An entry taking any kind, united with one listing kinds, still
+        // takes any kind, in either order.
+        let entries = vec![entry("py", "data", "C.x", None, None)];
+        let r = reference("py", "obj", "C.x", &[]);
+        let any = role("py", "obj", &[], &["py"]);
+        let some = role("py", "obj", &["function"], &["py"]);
+        let expected = Some("api.md#C.x".to_owned());
+        assert_eq!(
+            found_with(&entries, &[any.clone(), some.clone()], false, &r),
+            expected
+        );
+        assert_eq!(found_with(&entries, &[some, any], false, &r), expected);
     }
 
     #[test]
