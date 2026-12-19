@@ -499,25 +499,31 @@ mod tests {
     #[test]
     fn alias_domain_searches_target_then_own() {
         let roles = [role("js", "func", &["function"], &["ts", "js"])];
+        // `js f` comes first, and both are external: only the order of
+        // the domains makes `ts f` win.
         let entries = vec![
-            entry("ts", "function", "f", None, None),
-            entry("js", "function", "g", Some("https://js/g"), None),
             entry("js", "function", "f", Some("https://js/f"), None),
+            entry("ts", "function", "f", Some("https://ts/f"), None),
+            entry("js", "function", "g", Some("https://js/g"), None),
         ];
         let at = |t: &str| found_with(&entries, &roles, false, &reference("js", "func", t, &[]));
-        assert_eq!(at("f").as_deref(), Some("api.md#f"));
+        assert_eq!(at("f").as_deref(), Some("https://ts/f"));
         assert_eq!(at("g").as_deref(), Some("https://js/g"));
     }
 
     #[test]
     fn fallback_domain_order() {
         let roles = [role("cpp", "func", &["function"], &["cpp", "c"])];
-        let entries = vec![entry("c", "function", "add", None, None)];
-        let r = reference("cpp", "func", "add", &[]);
-        assert_eq!(
-            found_with(&entries, &roles, false, &r).as_deref(),
-            Some("api.md#add")
-        );
+        let local = |domain: &str, name: &str| {
+            let mut e = entry(domain, "function", name, None, None);
+            e.value.target.0.document = Some(format!("{domain}.md"));
+            e
+        };
+        // Both local, the C one first: only the order makes C++ win.
+        let entries = vec![local("c", "add"), local("cpp", "add"), local("c", "sub")];
+        let at = |t: &str| found_with(&entries, &roles, false, &reference("cpp", "func", t, &[]));
+        assert_eq!(at("add").as_deref(), Some("cpp.md#add"));
+        assert_eq!(at("sub").as_deref(), Some("c.md#sub"));
     }
 
     #[test]
