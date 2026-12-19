@@ -15,9 +15,12 @@
 //!
 //! - **Resolves references.** A `pending_reference` (domain, role, target)
 //!   becomes a link to the `link-targets` entry it names (see
-//!   [`LinkTargetEntry`]): the entry's domain is the reference's, its kind
-//!   one the role takes, its name the target in an enclosing scope
-//!   (innermost first) or the bare target. Local entries win over
+//!   [`LinkTargetEntry`]): its domain one the role searches (in order) and
+//!   its kind one the role takes, as the `link-roles` collection says
+//!   (see [`LinkRoleEntry`]; a role no entry declares takes the kind of
+//!   its name, in its own domain; `std:any` takes anything), its name the
+//!   target in an enclosing scope (innermost first) or the bare target.
+//!   Local entries win over
 //!   external ones (those with `target.url`; the `prefer` setting turns
 //!   this round), then the lowest `priority`, then collection order. An
 //!   anchor's id is a `std:label` entry, so `:ref:` reaches any anchor;
@@ -75,7 +78,7 @@ use serde_json::Value;
 
 mod resolve;
 
-pub use resolve::{LINK_TARGETS, LinkTargetEntry, Resolve};
+pub use resolve::{LINK_ROLES, LINK_TARGETS, LinkRoleEntry, LinkTargetEntry, Resolve};
 
 /// What each document defines and links to, written by `collect`.
 const PAGES: Collection<Page> = Collection::new("links-pages");
@@ -155,6 +158,7 @@ pub fn plugin() -> Plugin {
                 .priority(800)
                 .reads_nodes([Kind::PendingReference])
                 .reads(&LINK_TARGETS)
+                .reads(&LINK_ROLES)
                 .writes_nodes([Kind::Link, Kind::Text, Kind::PendingReference]),
             Resolve,
         )
@@ -857,6 +861,15 @@ mod tests {
                     "reads": [
                         { "node": "pending_reference" },
                         targets,
+                        { "collection": {
+                            "name": "link-roles",
+                            "shape": { "record": {
+                                "domain": "string",
+                                "role": "string",
+                                "kinds": { "list": "string" },
+                                "domains": { "list": "string" }
+                            } }
+                        } },
                     ],
                     "writes": [
                         { "node": "link" },
