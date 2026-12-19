@@ -50,86 +50,62 @@ impl LinkTargetEntry {
     }
 }
 
-/// `(domain, role, kinds)`: the kinds a role takes, from Sphinx's domains.
-const TABLE: &[(&str, &str, &[&str])] = &[
-    // Python
-    ("py", "func", &["function"]),
-    ("py", "meth", &["method", "classmethod", "staticmethod"]),
-    ("py", "class", &["class", "exception"]),
-    ("py", "exc", &["exception", "class"]),
-    ("py", "attr", &["attribute", "property", "method"]),
-    ("py", "data", &["data"]),
-    ("py", "const", &["data", "attribute"]),
-    ("py", "mod", &["module"]),
-    ("py", "type", &["type"]),
-    (
-        "py",
-        "obj",
-        &[
-            "function",
-            "data",
-            "class",
-            "exception",
-            "method",
-            "classmethod",
-            "staticmethod",
-            "attribute",
-            "property",
-            "module",
-            "type",
-        ],
-    ),
-    // C
-    ("c", "func", &["function"]),
-    ("c", "member", &["member", "var", "functionParam"]),
-    ("c", "var", &["member", "var", "functionParam"]),
-    ("c", "struct", &["struct"]),
-    ("c", "type", &["type", "struct", "union", "enum"]),
-    // C++ (structs are stored as classes)
-    ("cpp", "func", &["function"]),
-    ("cpp", "var", &["member"]),
-    ("cpp", "struct", &["class"]),
-    ("cpp", "enum", &["enum", "enum-struct", "enum-class"]),
-    (
-        "cpp",
-        "type",
-        &[
-            "type",
-            "class",
-            "union",
-            "function",
-            "enum",
-            "enum-struct",
-            "enum-class",
-        ],
-    ),
-    // JavaScript
-    ("js", "func", &["function", "class"]),
-    ("js", "meth", &["method"]),
-    ("js", "attr", &["attribute"]),
-    ("js", "mod", &["module"]),
-    // reStructuredText
-    ("rst", "dir", &["directive", "directive:option"]),
-    // Standard
-    ("std", "ref", &["label"]),
-    ("std", "numref", &["label"]),
-    ("std", "keyword", &["keyword", "label"]),
-    ("std", "option", &["cmdoption", "option"]),
+/// What roles take and where they search: written by every plugin that
+/// declares a domain's roles (apidoc's language plugins, ext-ref for the
+/// domains its inventories hold, sphinx-addons), read by `resolve`.
+pub const LINK_ROLES: Collection<LinkRoleEntry> = Collection::new("link-roles");
+
+/// One entry of the [`LINK_ROLES`] collection: one role of one domain.
+/// Entries for the same domain and role are united.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Shape)]
+pub struct LinkRoleEntry {
+    /// The domain the role is written with: `py`, `js`, ...
+    pub domain: String,
+    /// The role without its domain: `func`.
+    pub role: String,
+    /// The object types (entry `kind`s) it takes; empty takes any.
+    pub kinds: Vec<String>,
+    /// The domains it searches, in order.
+    pub domains: Vec<String>,
+}
+
+/// The `std` roles this plugin resolves itself, and the kinds each
+/// takes. Other `std` roles take the kind of their name.
+const STD_ROLES: &[(&str, &[&str])] = &[
+    ("ref", &["label"]),
+    ("numref", &["label"]),
+    ("keyword", &["keyword", "label"]),
+    ("option", &["cmdoption", "option"]),
 ];
 
-/// Whether `role` of `domain` takes entries of `kind`. The role `any`
-/// takes every kind of every domain.
-fn takes(domain: &str, role: &str, entry: &LinkTargetEntry) -> bool {
-    if role == "any" {
-        return true;
+/// What a role takes and where it searches: the kinds (empty: any) and
+/// the domains, in order.
+type RoleRule = (Vec<String>, Vec<String>);
+
+/// Every declared role, entries for one domain and role united: their
+/// kinds together, their domains in order of first appearance.
+fn roles_of(entries: &[EntryOf<LinkRoleEntry>]) -> HashMap<(String, String), RoleRule> {
+    let mut out: HashMap<(String, String), RoleRule> = HashMap::new();
+    let std = STD_ROLES.iter().map(|(role, kinds)| LinkRoleEntry {
+        domain: "std".into(),
+        role: (*role).into(),
+        kinds: kinds.iter().map(|k| (*k).to_owned()).collect(),
+        domains: vec!["std".into()],
+    });
+    for entry in std.chain(entries.iter().map(|e| e.value.clone())) {
+        let (kinds, domains) = out.entry((entry.domain, entry.role)).or_default();
+        for kind in entry.kinds {
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
+        }
+        for domain in entry.domains {
+            if !domains.contains(&domain) {
+                domains.push(domain);
+            }
+        }
     }
-    if entry.domain != domain {
-        return false;
-    }
-    match TABLE.iter().find(|(d, r, _)| *d == domain && *r == role) {
-        Some((_, _, kinds)) => kinds.contains(&entry.kind.as_str()),
-        None => entry.kind == role,
-    }
+    out
 }
 
 /// Labels and terms compare lower-cased, their spaces collapsed.
@@ -168,11 +144,16 @@ fn candidates(r: &PendingReference) -> Vec<String> {
 /// The link targets, indexed by name.
 struct Targets<'a> {
     by_key: HashMap<String, Vec<(usize, &'a LinkTargetEntry)>>,
+    roles: HashMap<(String, String), RoleRule>,
     external_first: bool,
 }
 
 impl<'a> Targets<'a> {
-    fn new(entries: &'a [EntryOf<LinkTargetEntry>], external_first: bool) -> Self {
+    fn new(
+        entries: &'a [EntryOf<LinkTargetEntry>],
+        roles: &[EntryOf<LinkRoleEntry>],
+        external_first: bool,
+    ) -> Self {
         let mut by_key: HashMap<String, Vec<(usize, &LinkTargetEntry)>> = HashMap::new();
         for (i, e) in entries.iter().enumerate() {
             let e = &e.value;
@@ -183,14 +164,47 @@ impl<'a> Targets<'a> {
         }
         Self {
             by_key,
+            roles: roles_of(roles),
             external_first,
         }
     }
 
-    /// The entry `r` names: for each candidate name in turn, local
-    /// entries before external ones (or the other way round), then the
-    /// lowest priority, then the first in collection order.
+    /// What `r`'s role takes and the domains it searches; `None` for the
+    /// domains means every domain (`std:any`).
+    fn rule(&self, r: &PendingReference) -> (Vec<String>, Option<Vec<String>>) {
+        if r.domain == "std" && r.role == "any" {
+            return (Vec::new(), None);
+        }
+        match self.roles.get(&(r.domain.clone(), r.role.clone())) {
+            Some((kinds, domains)) => (kinds.clone(), Some(domains.clone())),
+            None => (vec![r.role.clone()], Some(vec![r.domain.clone()])),
+        }
+    }
+
+    /// The entry `r` names: in each domain its role searches, in order,
+    /// for each candidate name in turn, local entries before external ones
+    /// (or the other way round), then the lowest priority, then the first
+    /// in collection order.
     fn find(&self, r: &PendingReference) -> Option<&'a LinkTargetEntry> {
+        let (kinds, domains) = self.rule(r);
+        let takes = |e: &LinkTargetEntry, domain: Option<&str>| {
+            domain.is_none_or(|d| e.domain == d) && (kinds.is_empty() || kinds.contains(&e.kind))
+        };
+        let domains: Vec<Option<&str>> = match &domains {
+            Some(domains) => domains.iter().map(|d| Some(d.as_str())).collect(),
+            None => vec![None],
+        };
+        domains
+            .into_iter()
+            .find_map(|domain| self.find_in(r, |e| takes(e, domain)))
+    }
+
+    /// [`Targets::find`] among the entries `takes` takes.
+    fn find_in(
+        &self,
+        r: &PendingReference,
+        takes: impl Fn(&LinkTargetEntry) -> bool,
+    ) -> Option<&'a LinkTargetEntry> {
         for name in candidates(r) {
             let folded_key = crate::label_name(&name);
             let keys: &[&str] = if folded_key == name {
@@ -202,9 +216,7 @@ impl<'a> Targets<'a> {
                 .iter()
                 .filter_map(|k| self.by_key.get(*k))
                 .flatten()
-                .filter(|(_, e)| {
-                    takes(&r.domain, &r.role, e) && key(&e.domain, &e.kind, &name) == e_key(e)
-                })
+                .filter(|(_, e)| takes(e) && key(&e.domain, &e.kind, &name) == e_key(e))
                 .min_by_key(|(i, e)| {
                     (
                         e.external() != self.external_first,
@@ -249,7 +261,8 @@ impl RewriteDocument for Resolve {
             }
         };
         let entries = ctx.entries(&LINK_TARGETS)?;
-        let targets = Targets::new(&entries, external_first);
+        let roles = ctx.entries(&LINK_ROLES)?;
+        let targets = Targets::new(&entries, &roles, external_first);
         let source = document.source.clone();
         rewrite(&mut document.children, &targets, &source);
         Ok(())
@@ -347,13 +360,46 @@ mod tests {
         }
     }
 
-    /// Where `r` resolves to: the URL or `document#anchor`.
+    fn role(domain: &str, role: &str, kinds: &[&str], domains: &[&str]) -> EntryOf<LinkRoleEntry> {
+        EntryOf {
+            from: "test".into(),
+            source: None,
+            value: LinkRoleEntry {
+                domain: domain.into(),
+                role: role.into(),
+                kinds: kinds.iter().map(|k| (*k).to_owned()).collect(),
+                domains: domains.iter().map(|d| (*d).to_owned()).collect(),
+            },
+        }
+    }
+
+    /// The `py` roles these tests use.
+    fn py_roles() -> Vec<EntryOf<LinkRoleEntry>> {
+        vec![
+            role("py", "func", &["function"], &["py"]),
+            role("py", "meth", &["method"], &["py"]),
+            role("py", "exc", &["exception", "class"], &["py"]),
+        ]
+    }
+
+    /// Where `r` resolves to with the `py` roles: the URL or
+    /// `document#anchor`.
     fn found(
         entries: &[EntryOf<LinkTargetEntry>],
         external_first: bool,
         r: &PendingReference,
     ) -> Option<String> {
-        let targets = Targets::new(entries, external_first);
+        found_with(entries, &py_roles(), external_first, r)
+    }
+
+    /// [`found`] with the roles `roles`.
+    fn found_with(
+        entries: &[EntryOf<LinkTargetEntry>],
+        roles: &[EntryOf<LinkRoleEntry>],
+        external_first: bool,
+        r: &PendingReference,
+    ) -> Option<String> {
+        let targets = Targets::new(entries, roles, external_first);
         targets.find(r).map(|e| {
             let t = &e.target.0;
             t.url.clone().unwrap_or_else(|| {
@@ -409,7 +455,7 @@ mod tests {
             at(reference("std", "ref", "my  label", &[])).as_deref(),
             Some("api.md#My Label")
         );
-        // A role the table does not know takes the kind of its name.
+        // A role no entry declares takes the kind of its name.
         assert_eq!(
             at(reference("c", "macro", "M", &[])).as_deref(),
             Some("api.md#M")
@@ -434,5 +480,61 @@ mod tests {
         let mut own = r;
         own.children = vec![text("mine")];
         assert_eq!(shown(&titled, own), "https://a/f mine");
+    }
+
+    #[test]
+    fn entries_for_one_role_unite() {
+        let entries = vec![entry("py", "method", "C.m", None, None)];
+        let r = reference("py", "func", "C.m", &[]);
+        let a = role("py", "func", &["function"], &["py"]);
+        let b = role("py", "func", &["method"], &["py"]);
+        let expected = Some("api.md#C.m".to_owned());
+        assert_eq!(
+            found_with(&entries, &[a.clone(), b.clone()], false, &r),
+            expected
+        );
+        assert_eq!(found_with(&entries, &[b, a], false, &r), expected);
+    }
+
+    #[test]
+    fn alias_domain_searches_target_then_own() {
+        let roles = [role("js", "func", &["function"], &["ts", "js"])];
+        let entries = vec![
+            entry("ts", "function", "f", None, None),
+            entry("js", "function", "g", Some("https://js/g"), None),
+            entry("js", "function", "f", Some("https://js/f"), None),
+        ];
+        let at = |t: &str| found_with(&entries, &roles, false, &reference("js", "func", t, &[]));
+        assert_eq!(at("f").as_deref(), Some("api.md#f"));
+        assert_eq!(at("g").as_deref(), Some("https://js/g"));
+    }
+
+    #[test]
+    fn fallback_domain_order() {
+        let roles = [role("cpp", "func", &["function"], &["cpp", "c"])];
+        let entries = vec![entry("c", "function", "add", None, None)];
+        let r = reference("cpp", "func", "add", &[]);
+        assert_eq!(
+            found_with(&entries, &roles, false, &r).as_deref(),
+            Some("api.md#add")
+        );
+    }
+
+    #[test]
+    fn no_entry_matches_role_name() {
+        let entries = vec![entry("py", "method", "m", None, None)];
+        let at = |role: &str| found_with(&entries, &[], false, &reference("py", role, "m", &[]));
+        assert_eq!(at("method").as_deref(), Some("api.md#m"));
+        assert_eq!(at("func"), None);
+    }
+
+    #[test]
+    fn only_std_any_takes_everything() {
+        let roles = [role("cpp", "any", &[], &["cpp", "c"])];
+        let entries = vec![entry("py", "class", "x", None, None)];
+        let at =
+            |domain: &str| found_with(&entries, &roles, false, &reference(domain, "any", "x", &[]));
+        assert_eq!(at("std").as_deref(), Some("api.md#x"));
+        assert_eq!(at("cpp"), None);
     }
 }
