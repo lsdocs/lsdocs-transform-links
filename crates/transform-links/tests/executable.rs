@@ -12,5 +12,5 @@ fn executable_reports_its_protocol() {
     assert_eq!(out.status.code(), Some(0));
     let out = String::from_utf8(out.stdout).unwrap();
     assert!(out.contains("transform-links"), "{out}");
-    assert!(out.contains("protocol 0.8.0"), "{out}");
+    assert!(out.contains("protocol 0.9.0"), "{out}");
 }
