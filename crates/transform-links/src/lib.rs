@@ -25,7 +25,7 @@
 //!   this round), then the lowest `priority`, then collection order. An
 //!   anchor's id is a `std:label` entry, so `:ref:` reaches any anchor;
 //!   `std:label` object targets are found by name too (compared
-//!   lower-cased, spaces collapsed). One nothing names is left alone; the
+//!   lower-cased, spaces collapsed), before the ids of other anchors. One nothing names is left alone; the
 //!   host reports what is left.
 //!
 //! and `apply`:
@@ -39,7 +39,8 @@
 //!   External URLs are not checked.
 //! - **Fills in cross-references.** A link with no text, such as
 //!   `[](guide.md#setup)`, gets the title of the heading it points to, or of
-//!   the page if it has no fragment.
+//!   the page if it has no fragment. An anchor without a title shows its
+//!   id.
 //!
 //! and `backlinks` (if enabled) adds a `custom:backlinks` node at the end
 //! of the document listing the pages that link to it, by path or by a
@@ -205,9 +206,8 @@ struct Page {
     /// Labels it links to (and `std:ref` targets), resolved by `index`,
     /// sorted.
     labels: Vec<String>,
-    /// Its `std:label` targets by name (as [`label_name`] makes it), to
-    /// their ids.
-    names: BTreeMap<String, String>,
+    /// The names of its `std:label` targets (as [`label_name`] makes them).
+    names: Vec<String>,
 }
 
 /// One document's `title` metadata, if it is a string.
@@ -233,8 +233,6 @@ struct Index {
     pages: BTreeMap<String, Entry>,
     /// The documents defining each anchor, in source order.
     defined_in: BTreeMap<String, Vec<String>>,
-    /// The id of the first `std:label` of each name, in source order.
-    names: BTreeMap<String, String>,
     /// The documents linking to each document, by path or by a label it
     /// defines first, in source order.
     backlinks: BTreeMap<String, Vec<String>>,
@@ -264,9 +262,7 @@ impl InspectDocument for Collect {
                 && o.domain == "std"
                 && o.kind == "label"
             {
-                page.names
-                    .entry(label_name(&o.name))
-                    .or_insert_with(|| o.id.clone());
+                page.names.push(label_name(&o.name));
             }
             // Anchors, with the title a cross-reference to them shows.
             let anchor = match node {
@@ -308,7 +304,11 @@ impl InspectDocument for Collect {
             {
                 out.add(
                     &LINK_TARGETS,
-                    local_target(&doc.source, "std", "label", id, id, Some(&title)),
+                    LinkTargetEntry {
+                        // An explicit label of this name wins.
+                        priority: Some(1),
+                        ..local_target(&doc.source, "std", "label", id, id, Some(&title))
+                    },
                 )?;
                 page.anchors.insert(id.clone(), title);
             }
@@ -424,6 +424,8 @@ fn index(pages: &BTreeMap<String, Page>, titles: &BTreeMap<String, Title>) -> In
     let empty = Page::default();
     let sources: BTreeSet<&String> = pages.keys().chain(titles.keys()).collect();
     let mut index = Index::default();
+    // The document that has the first `std:label` of each name.
+    let mut names: BTreeMap<&str, &str> = BTreeMap::new();
     for source in sources {
         let page = pages.get(source).unwrap_or(&empty);
         let title = titles
@@ -438,11 +440,8 @@ fn index(pages: &BTreeMap<String, Page>, titles: &BTreeMap<String, Title>) -> In
                 .or_default()
                 .push(source.clone());
         }
-        for (name, id) in &page.names {
-            index
-                .names
-                .entry(name.clone())
-                .or_insert_with(|| id.clone());
+        for name in &page.names {
+            names.entry(name).or_insert(source);
         }
         index.pages.insert(
             source.clone(),
@@ -457,12 +456,8 @@ fn index(pages: &BTreeMap<String, Page>, titles: &BTreeMap<String, Title>) -> In
     for (from, page) in pages {
         let mut targets: BTreeSet<&str> = page.links.iter().map(String::as_str).collect();
         for label in &page.labels {
-            if let Some(first) = index
-                .ref_anchor(label)
-                .and_then(|id| index.label(&id).first().copied())
-            {
-                targets.insert(first);
-            }
+            let named = names.get(label_name(label).as_str()).copied();
+            targets.extend(named.or_else(|| index.label(label).first().copied()));
         }
         for target in targets.into_iter().filter(|t| *t != from) {
             backlinks
@@ -553,15 +548,6 @@ fn label_name(name: &str) -> String {
 }
 
 impl Index {
-    /// The anchor a `std:ref` to `target` points to: an anchor of that id,
-    /// else the first label of that name.
-    fn ref_anchor(&self, target: &str) -> Option<String> {
-        if !self.label(target).is_empty() {
-            return Some(target.to_owned());
-        }
-        self.names.get(&label_name(target)).cloned()
-    }
-
     /// The documents defining the anchor `label`, in source order.
     fn label(&self, label: &str) -> Vec<&str> {
         self.defined_in
@@ -691,12 +677,13 @@ impl Site<'_> {
             },
             _ => None,
         };
-        // Cross-reference: an empty link takes its target's title.
+        // Cross-reference: an empty link takes its target's title, or the
+        // name of an anchor without one.
         if let Node::Link(link) = node
             && link.children.is_empty()
         {
             let title = match &fragment {
-                Some(_) => anchor_title,
+                Some(name) => anchor_title.filter(|t| !t.is_empty()).or(Some(name)),
                 None => page.map(|p| p.title.as_str()),
             };
             if let Some(title) = title.filter(|t| !t.is_empty()) {
@@ -788,7 +775,7 @@ mod tests {
                 "anchors": { "map": "string" },
                 "links": { "list": "string" },
                 "labels": { "list": "string" },
-                "names": { "map": "string" },
+                "names": { "list": "string" },
             } },
         } });
         let titles = json!({ "collection": {
@@ -803,7 +790,6 @@ mod tests {
                     "anchors": { "map": "string" },
                 } } },
                 "defined_in": { "map": { "list": "string" } },
-                "names": { "map": "string" },
                 "backlinks": { "map": { "list": "string" } },
             } },
         } });
@@ -1365,6 +1351,61 @@ mod tests {
             })
             .collect();
         assert_eq!(shown, ["b.rst#my-label Title", "b.rst#fig The caption."]);
+    }
+
+    /// A label wins over a heading of the same id on a page before it, and
+    /// one with no title shows its name.
+    #[tokio::test]
+    async fn labels_win_over_other_ids() {
+        use lsdocs_plugin_sdk::doctree::{ObjectTarget, PendingReference};
+        let mut a = Document::new("a.md");
+        a.children = vec![
+            Node::Heading(Heading {
+                level: 2,
+                id: Some("usage".into()),
+                children: vec![text("Another")],
+                ..Heading::default()
+            }),
+            Node::Paragraph(Paragraph {
+                children: vec![Node::PendingReference(PendingReference {
+                    domain: "std".into(),
+                    role: "ref".into(),
+                    target: "usage".into(),
+                    ..PendingReference::default()
+                })],
+                ..Paragraph::default()
+            }),
+        ];
+        let mut b = Document::new("b.md");
+        b.children = vec![Node::ObjectTarget(ObjectTarget {
+            id: "usage".into(),
+            domain: "std".into(),
+            kind: "label".into(),
+            name: "usage".into(),
+            ..ObjectTarget::default()
+        })];
+        let init = lsdocs_plugin_sdk::Setup::with_settings(
+            InitializeParams {
+                project: ProjectInfo {
+                    files: vec!["a.md".into(), "b.md".into()],
+                    ..ProjectInfo::default()
+                },
+                ..InitializeParams::default()
+            },
+            json!({"backlinks": true}),
+        );
+        let out = testing::run_hooks_in(&plugin(), &testing::context(&init), vec![a, b])
+            .await
+            .unwrap();
+        let Node::Link(link) = &out[0].0.children[1].children()[0] else {
+            panic!("{:?}", out[0].0)
+        };
+        let target = link.target.clone().unwrap();
+        assert_eq!(target.document.as_deref(), Some("b.md"));
+        assert_eq!(plain_text(&link.children), "usage");
+        assert!(out[0].1.is_empty(), "{:?}", out[0].1);
+        let last = out[1].0.children.last().unwrap();
+        assert_eq!(last.kind(), "custom:backlinks");
     }
 
     #[tokio::test]
