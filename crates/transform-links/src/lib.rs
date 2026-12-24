@@ -35,7 +35,8 @@
 //!   `ambiguous-label` if several do; the first in source order wins, a
 //!   `std:label` target before other anchors).
 //! - **Checks links and images.** A link to a file that does not exist under
-//!   the source directory is reported as a `broken-link` warning; an anchor
+//!   the source directory, and that no plugin adds to the output (see
+//!   [`STATIC_FILES`]), is reported as a `broken-link` warning; an anchor
 //!   the target document does not define is a `broken-anchor` warning.
 //!   External URLs are not checked.
 //! - **Fills in cross-references.** A link with no text, such as
@@ -73,7 +74,7 @@ use lsdocs_plugin_sdk::hooks::{
 };
 use lsdocs_plugin_sdk::links::{UrlTarget as Target, resolve_url as resolve};
 use lsdocs_plugin_sdk::protocol::{Defines, Diagnostic, NodeDefinition, Severity, Stage};
-use lsdocs_plugin_sdk::shape::{Inline, Target as TargetShape};
+use lsdocs_plugin_sdk::shape::{Inline, OutputPath, Target as TargetShape};
 use lsdocs_plugin_sdk::{Context, Kind, Plugin, PluginError, PluginResult, Shape, relative_path};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -81,6 +82,18 @@ use serde_json::Value;
 mod resolve;
 
 pub use resolve::{LINK_ROLES, LINK_TARGETS, LinkRoleEntry, LinkTargetEntry, Resolve};
+
+/// The collection of the files other plugins add to the output (a copied
+/// image, say): `apply` takes them for files of the source directory, so a
+/// link to one is not broken.
+pub const STATIC_FILES: Collection<StaticFileEntry> = Collection::new("static-files");
+
+/// One entry of the [`STATIC_FILES`] collection.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Shape)]
+pub struct StaticFileEntry {
+    /// The file's path in the output.
+    pub path: OutputPath,
+}
 
 /// What each document defines and links to, written by `collect`.
 const PAGES: Collection<Page> = Collection::new("links-pages");
@@ -171,6 +184,7 @@ pub fn plugin() -> Plugin {
                 .priority(850)
                 .reads_nodes([Kind::Link, Kind::Image])
                 .reads(&INDEX)
+                .reads(&STATIC_FILES)
                 .writes_nodes([Kind::Link, Kind::Text]),
             Apply,
         )
@@ -494,8 +508,11 @@ impl RewriteDocument for Apply {
             .and_then(Value::as_bool)
             .unwrap_or(true);
         let entries = read_index(ctx)?;
+        let added = ctx.entries(&STATIC_FILES)?;
+        let added = added.iter().map(|e| e.value.path.0.as_str());
+        let files = ctx.project().files.iter().map(String::as_str);
         let site = Site {
-            files: ctx.project().files.iter().map(String::as_str).collect(),
+            files: files.chain(added).collect(),
             index: &entries[0].value,
         };
         let mut diagnostics = Vec::new();
@@ -568,7 +585,7 @@ impl Index {
 
 /// What `apply` knows about the whole site.
 struct Site<'a> {
-    /// Every source file.
+    /// Every source file, and those plugins add to the output.
     files: BTreeSet<&'a str>,
     /// Every document.
     index: &'a Index,
@@ -879,6 +896,10 @@ mod tests {
                         { "node": "link" },
                         { "node": "image" },
                         index,
+                        { "collection": {
+                            "name": "static-files",
+                            "shape": { "record": { "path": "output-path" } },
+                        } },
                     ],
                     "writes": [{ "node": "link" }, { "node": "text" }],
                 },
@@ -1004,6 +1025,38 @@ mod tests {
         testing::run_hooks_in(&plugin, &testing::context(&init), site())
             .await
             .unwrap()
+    }
+
+    /// Adds a file to the output, as another plugin may.
+    struct AddFile;
+
+    impl RunProject for AddFile {
+        async fn run(&self, out: &mut ProjectOutput, _ctx: &Context) -> PluginResult<()> {
+            let path = "img/none.png".into();
+            out.add(&STATIC_FILES, StaticFileEntry { path })
+        }
+    }
+
+    #[tokio::test]
+    async fn files_plugins_add_exist() {
+        let add = Hook::project("add", Stage::Generate).writes(&STATIC_FILES);
+        let init =
+            lsdocs_plugin_sdk::Setup::with_settings(InitializeParams::default(), Value::Null);
+        let mut page = Document::new("a.md");
+        page.children = ["img/none.png", "img/other.png"]
+            .map(|url| {
+                Node::Image(Image {
+                    url: url.into(),
+                    ..Image::default()
+                })
+            })
+            .to_vec();
+        let plugin = plugin().hook(add, AddFile);
+        let out = testing::run_hooks_in(&plugin, &testing::context(&init), vec![page])
+            .await
+            .unwrap();
+        let messages: Vec<&str> = out[0].1.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(messages, ["image `img/other.png` does not exist"]);
     }
 
     fn texts(doc: &Document) -> Vec<String> {
