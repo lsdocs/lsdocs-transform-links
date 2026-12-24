@@ -36,7 +36,7 @@
 //!   `std:label` target before other anchors).
 //! - **Checks links and images.** A link to a file that does not exist under
 //!   the source directory, and that no plugin adds to the output (see
-//!   [`LINK_FILES`]), is reported as a `broken-link` warning; an anchor
+//!   [`STATIC_FILES`]), is reported as a `broken-link` warning; an anchor
 //!   the target document does not define is a `broken-anchor` warning.
 //!   External URLs are not checked.
 //! - **Fills in cross-references.** A link with no text, such as
@@ -86,11 +86,11 @@ pub use resolve::{LINK_ROLES, LINK_TARGETS, LinkRoleEntry, LinkTargetEntry, Reso
 /// The collection of the files other plugins add to the output (a copied
 /// image, say): `apply` takes them for files of the source directory, so a
 /// link to one is not broken.
-pub const LINK_FILES: Collection<LinkFileEntry> = Collection::new("link-files");
+pub const STATIC_FILES: Collection<StaticFileEntry> = Collection::new("static-files");
 
-/// One entry of the [`LINK_FILES`] collection.
+/// One entry of the [`STATIC_FILES`] collection.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Shape)]
-pub struct LinkFileEntry {
+pub struct StaticFileEntry {
     /// The file's path in the output.
     pub path: OutputPath,
 }
@@ -184,7 +184,7 @@ pub fn plugin() -> Plugin {
                 .priority(850)
                 .reads_nodes([Kind::Link, Kind::Image])
                 .reads(&INDEX)
-                .reads(&LINK_FILES)
+                .reads(&STATIC_FILES)
                 .writes_nodes([Kind::Link, Kind::Text]),
             Apply,
         )
@@ -508,7 +508,7 @@ impl RewriteDocument for Apply {
             .and_then(Value::as_bool)
             .unwrap_or(true);
         let entries = read_index(ctx)?;
-        let added = ctx.entries(&LINK_FILES)?;
+        let added = ctx.entries(&STATIC_FILES)?;
         let added = added.iter().map(|e| e.value.path.0.as_str());
         let files = ctx.project().files.iter().map(String::as_str);
         let site = Site {
@@ -897,7 +897,7 @@ mod tests {
                         { "node": "image" },
                         index,
                         { "collection": {
-                            "name": "link-files",
+                            "name": "static-files",
                             "shape": { "record": { "path": "output-path" } },
                         } },
                     ],
@@ -1033,13 +1033,13 @@ mod tests {
     impl RunProject for AddFile {
         async fn run(&self, out: &mut ProjectOutput, _ctx: &Context) -> PluginResult<()> {
             let path = "img/none.png".into();
-            out.add(&LINK_FILES, LinkFileEntry { path })
+            out.add(&STATIC_FILES, StaticFileEntry { path })
         }
     }
 
     #[tokio::test]
     async fn files_plugins_add_exist() {
-        let add = Hook::project("add", Stage::Generate).writes(&LINK_FILES);
+        let add = Hook::project("add", Stage::Generate).writes(&STATIC_FILES);
         let init =
             lsdocs_plugin_sdk::Setup::with_settings(InitializeParams::default(), Value::Null);
         let mut page = Document::new("a.md");
