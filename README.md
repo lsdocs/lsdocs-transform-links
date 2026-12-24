@@ -29,7 +29,8 @@ a record:
 | `priority` | optional `integer` | Lower wins among matches (missing is `0`). |
 
 Its `collect` hook writes one `std:label` entry per anchor (named by its
-id; titled by its heading or display name) and one entry per
+id; titled by its heading or display name; `priority` 1, so that a label
+of that name wins) and one entry per
 `object_target` (its own domain, kind and name).
 
 Its `resolve` hook turns a `pending_reference` (domain, role, target,
@@ -52,7 +53,7 @@ In each domain in turn, for each name in turn, local entries win over external o
 `target.url`; setting `prefer = "external"` turns this round), then the
 lowest `priority`, then collection order. An untitled reference (no
 children) shows the entry's title; without one, a local link gets its
-anchor's title from `apply` and an external one shows the target. A
+anchor's title, or else its id, from `apply` and an external one shows the target. A
 reference nothing names is left for the host to report.
 
 ## The executable
