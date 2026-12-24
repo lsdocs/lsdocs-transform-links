@@ -32,7 +32,8 @@
 //!
 //! - **Resolves labels.** A link whose `target` is a `label` gets the
 //!   document defining that anchor (`broken-label` if none does,
-//!   `ambiguous-label` if several do; the first in source order wins).
+//!   `ambiguous-label` if several do; the first in source order wins, a
+//!   `std:label` target before other anchors).
 //! - **Checks links and images.** A link to a file that does not exist under
 //!   the source directory is reported as a `broken-link` warning; an anchor
 //!   the target document does not define is a `broken-anchor` warning.
@@ -231,7 +232,8 @@ struct Entry {
 struct Index {
     /// Every document, by source path.
     pages: BTreeMap<String, Entry>,
-    /// The documents defining each anchor, in source order.
+    /// The documents defining each anchor, in source order, those where it
+    /// is a `std:label` first.
     defined_in: BTreeMap<String, Vec<String>>,
     /// The documents linking to each document, by path or by a label it
     /// defines first, in source order.
@@ -450,6 +452,11 @@ fn index(pages: &BTreeMap<String, Page>, titles: &BTreeMap<String, Title>) -> In
                 anchors: page.anchors.clone(),
             },
         );
+    }
+    // An explicit label wins over another anchor of its id.
+    for (id, documents) in &mut index.defined_in {
+        let name = label_name(id);
+        documents.sort_by_key(|d| !pages.get(d).is_some_and(|p| p.names.contains(&name)));
     }
     // Links to a page, or to a label it defines first.
     let mut backlinks: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -1376,6 +1383,16 @@ mod tests {
                 ..Paragraph::default()
             }),
         ];
+        a.children.push(Node::Paragraph(Paragraph {
+            children: vec![Node::Link(Link {
+                target: Some(LinkTarget {
+                    label: Some("usage".into()),
+                    ..LinkTarget::default()
+                }),
+                ..Link::default()
+            })],
+            ..Paragraph::default()
+        }));
         let mut b = Document::new("b.md");
         b.children = vec![Node::ObjectTarget(ObjectTarget {
             id: "usage".into(),
@@ -1403,7 +1420,13 @@ mod tests {
         let target = link.target.clone().unwrap();
         assert_eq!(target.document.as_deref(), Some("b.md"));
         assert_eq!(plain_text(&link.children), "usage");
-        assert!(out[0].1.is_empty(), "{:?}", out[0].1);
+        let Node::Link(link) = &out[0].0.children[2].children()[0] else {
+            panic!("{:?}", out[0].0)
+        };
+        let target = link.target.clone().unwrap();
+        assert_eq!(target.document.as_deref(), Some("b.md"));
+        let codes: Vec<_> = out[0].1.iter().map(|d| d.code.as_deref()).collect();
+        assert_eq!(codes, [Some("ambiguous-label")]);
         let last = out[1].0.children.last().unwrap();
         assert_eq!(last.kind(), "custom:backlinks");
     }
